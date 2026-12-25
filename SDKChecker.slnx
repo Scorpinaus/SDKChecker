@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/SDKChecker.Core/SDKChecker.Core.csproj" />
+    <Project Path="src/SDKChecker.Infrastructure/SDKChecker.Infrastructure.csproj" />
+    <Project Path="src/SDKChecker.Desktop/SDKChecker.Desktop.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SDKChecker.Tests/SDKChecker.Tests.csproj" />
+  </Folder>
+</Solution>

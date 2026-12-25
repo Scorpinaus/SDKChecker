@@ -1,0 +1,20 @@
+# Local planning and work tracking
+/work-items/
+/AGENTS.md
+/CONTEXT.md
+/PLAN.md
+
+# .NET build and test output
+[Bb]in/
+[Oo]bj/
+TestResults/
+*.binlog
+
+# Local IDE state
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+*.sln.docstates
+*.DotSettings.user
