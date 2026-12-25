@@ -19,7 +19,7 @@ public sealed record DesktopResults(string? Folder, IReadOnlyList<ProjectResult>
     public ScanSettings? Settings { get; init; }
     public IReadOnlyList<string> Skipped { get; init; } = [];
 }
-public sealed record ProjectResult(DotNetProject Project, SdkMatch Match)
+public sealed record ProjectResult(ProjectManifest Project, SdkMatch Match)
 {
     public bool Stale { get; init; }
 }

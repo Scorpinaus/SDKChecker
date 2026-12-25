@@ -13,7 +13,7 @@ public interface IScanSettingsStore
     Task SaveSettingsAsync(ScanSettings settings, CancellationToken token);
 }
 
-public sealed record DiscoveryResults(IReadOnlyList<DotNetProject> Projects,
+public sealed record DiscoveryResults(IReadOnlyList<ProjectManifest> Projects,
     IReadOnlyList<ProjectResult> Stale, IReadOnlyList<string> Skipped);
 
 public interface IProjectDiscovery
@@ -55,13 +55,14 @@ public sealed class DesktopScan(TechnologyRegistry registry, IProjectDiscovery p
     {
         var started = DateTimeOffset.UtcNow;
         var observations = new List<InstallationObservation>();
-        foreach (var id in new[] { "dotnet-sdk", "dotnet-runtime" })
+        var warnings = new List<string>();
+        foreach (var technology in registry.Entries.Where(t => t.Capabilities.HasFlag(TechnologyCapabilities.InstallationDiscovery)))
         {
             token.ThrowIfCancellationRequested();
-            var technology = registry.Find(id);
-            var detector = technology?.Detector ?? throw new InvalidOperationException($"Missing detector for {id}.");
+            var id = technology.Id;
+            var detector = technology.Detector ?? throw new InvalidOperationException($"Missing detector for {id}.");
             progress.Report($"Discovering {technology.DisplayName} installations…");
-            observations.AddRange(await detector.DetectAsync(EnvironmentId, token));
+            observations.AddRange(await detector.DetectAsync(EnvironmentId, token, warnings.Add));
         }
 
         var previous = await RestoreAsync(token);
@@ -71,7 +72,9 @@ public sealed class DesktopScan(TechnologyRegistry registry, IProjectDiscovery p
         foreach (var project in found.Projects)
         {
             token.ThrowIfCancellationRequested();
-            results.Add(new(project, DotNetSdkMatcher.Match(project, EnvironmentId, observations, token)));
+            results.Add(new(project, project.Node == null
+                ? DotNetSdkMatcher.Match(project, EnvironmentId, observations, token)
+                : NodeMatcher.Match(project, EnvironmentId, observations, token)));
         }
         // Retain historical evidence, but never link stale projects to today's inventory.
         var links = results.Select(r => r.Match.Link).OfType<ProjectLink>().ToArray();
@@ -80,7 +83,7 @@ public sealed class DesktopScan(TechnologyRegistry registry, IProjectDiscovery p
         progress.Report("Saving results…");
         var snapshot = new ScanSnapshot("desktop:workspace", started, DateTimeOffset.UtcNow, observations, links)
         {
-            Desktop = new(null, results) { Settings = settings, Skipped = found.Skipped }
+            Desktop = new(null, results) { Settings = settings, Skipped = [.. warnings, .. found.Skipped] }
         };
         if (!await store.SaveAsync(snapshot, ScanStatus.Successful, token))
             throw new InvalidOperationException("The scan could not be saved.");

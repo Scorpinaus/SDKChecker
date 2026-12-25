@@ -4,8 +4,15 @@ namespace SDKChecker.Core;
 
 public sealed record SdkRequirement(string? Version, string? RollForward, bool? AllowPrerelease);
 
+public record ProjectManifest(string ProjectPath, IReadOnlyList<string> TargetFrameworks,
+    string? GlobalJsonPath, SdkRequirement? Sdk, string? ReadError = null, string? UnsupportedRule = null)
+{
+    public NodeProject? Node { get; init; }
+}
+
 public sealed record DotNetProject(string ProjectPath, IReadOnlyList<string> TargetFrameworks,
-    string? GlobalJsonPath, SdkRequirement? Sdk, string? ReadError = null, string? UnsupportedRule = null);
+    string? GlobalJsonPath, SdkRequirement? Sdk, string? ReadError = null, string? UnsupportedRule = null)
+    : ProjectManifest(ProjectPath, TargetFrameworks, GlobalJsonPath, Sdk, ReadError, UnsupportedRule);
 
 public interface IDotNetProjectReader
 {
@@ -27,7 +34,7 @@ public static class DotNetSdkMatcher
         => value != null && FullVersion.IsMatch(value) && Version.TryParse(value.Split('-')[0], out var v)
             ? v : null;
 
-    public static SdkMatch Match(DotNetProject project, string environmentId,
+    public static SdkMatch Match(ProjectManifest project, string environmentId,
         IEnumerable<InstallationObservation> observations, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

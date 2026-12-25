@@ -32,6 +32,7 @@
             <Setter Property="Margin" Value="4,10"/>
         </Style>
         <Style x:Key="Cards" TargetType="ListBox" BasedOn="{StaticResource {x:Type ListBox}}">
+            <Setter Property="VirtualizingPanel.ScrollUnit" Value="Pixel"/>
             <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
             <Setter Property="VirtualizingPanel.ScrollUnit" Value="Pixel"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
@@ -75,7 +76,7 @@
         <TabControl AutomationProperties.Name="Workspace" SelectedIndex="0">
             <TabItem Header="Dashboard" x:Name="Dashboard">
                 <DockPanel>
-                    <TextBlock DockPanel.Dock="Top" Text="{Binding Results.Summary}" Style="{StaticResource Heading}"/>
+                    <TextBlock DockPanel.Dock="Top" Text="{Binding Results.Summary}" FontSize="16" Margin="4,4" Style="{StaticResource Heading}"/>
                     <TextBlock DockPanel.Dock="Top" Text="{Binding Results.LastScan}" Margin="4,0,4,6"
                                TextTrimming="CharacterEllipsis" ToolTip="{Binding Results.LastScan}"/>
                     <TextBlock DockPanel.Dock="Top" Text="{Binding Results.Warnings.Count, StringFormat='Warnings and stale results   {0}'}"

@@ -22,7 +22,7 @@ public partial class MainWindow : Window
 
     private string? PickProject()
     {
-        var dialog = new OpenFileDialog { Title = "Pin a project", Filter = ".NET projects|*.csproj;*.fsproj;*.vbproj" };
+        var dialog = new OpenFileDialog { Title = "Pin a project", Filter = "Project manifests|*.csproj;*.fsproj;*.vbproj;package.json" };
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }
 

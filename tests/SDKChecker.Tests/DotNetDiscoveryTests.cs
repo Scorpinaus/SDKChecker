@@ -127,7 +127,7 @@ public class DotNetDiscoveryTests
         try
         {
             var alias = Path.Combine(directory.Parent!.FullName, directory.Name.ToUpperInvariant());
-            Assert.Equal(WindowsHosts.CanonicalDirectory(directory.FullName), WindowsHosts.CanonicalDirectory(alias));
+            Assert.Equal(WindowsHosts.CanonicalPath(directory.FullName), WindowsHosts.CanonicalPath(alias));
         }
         finally
         {

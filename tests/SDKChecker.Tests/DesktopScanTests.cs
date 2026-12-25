@@ -146,6 +146,21 @@ public sealed class DesktopScanTests : IDisposable, IProgress<string>
         Assert.Empty(restored.ProjectLinks);
     }
 
+    [Fact]
+    public async Task PreNodeSnapshotStillRestoresSettingsAndMatch()
+    {
+        Fixture();
+        var original = await Open().RefreshAsync(ScanSettings.ForFolder(Folder), this, default);
+        Execute("UPDATE desktop_results SET details_v1 = json_remove(details_v1, '$.Projects[0].Project.Node')");
+        detector.Fail = true;
+        var loaded = (await Open().RestoreAsync(default))!;
+        Assert.Equal(Folder, Assert.Single(loaded.Desktop!.Settings!.Roots));
+        var result = Assert.Single(loaded.Desktop.Projects);
+        Assert.Null(result.Project.Node);
+        Assert.Equal("10.0.303", result.Project.Sdk!.Version);
+        Assert.Equal(Assert.Single(original.ProjectLinks), result.Match.Link);
+    }
+
     private void Execute(string sql)
     {
         using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database, Pooling = false }.ToString());

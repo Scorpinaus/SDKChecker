@@ -34,15 +34,15 @@ $review.FullName
 Start-Process -FilePath $exe
 ```
 
-1. Expect five projects, zero warnings or errors and 85 passing tests. The first
+1. Expect five projects, zero warnings or errors and all tests passing. The first
    launch prompts you to review Settings. Dashboard has no successful time,
    Installed and Projects have guidance, and Cancel is disabled.
 2. Confirm All ready fixed drives is checked. **Click Clear roots before F5**
    to restrict this check to inventory. Compare Installed with both CLI listings and the
    comparison script. The reference PC has one x64 SDK 10.0.303, three x64
    runtimes 10.0.11 and two x86 runtimes 6.0.26. Inspect architecture, observed
-   and canonical paths and listing commands. Dashboard should count six distinct
-   installations and show a successful time. Use your actual listings if changed.
+   and canonical paths and listing commands. Dashboard should count six distinct .NET
+   installations plus detected Node.js installations and show a successful time. Use your actual listings if changed.
 3. Click Add folder and paste the printed review path plus \Empty into the picker.
    Confirm and refresh. Projects should explain that there are no project files.
    Cancel the picker once and check that selection stays unchanged.
@@ -163,4 +163,3 @@ The printed temporary review directory can be discarded after review.
 ```powershell
 $env:SDKCHECKER_TEST_DB = $previousDb
 ```
-

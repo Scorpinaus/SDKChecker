@@ -5,6 +5,31 @@ namespace SDKChecker.Desktop.Tests;
 
 public class WorkspaceTests
 {
+    [Fact]
+    public void NodeCardsKeepCountsEvidenceAndReverseLinksSeparate()
+    {
+        var row = new InstallationObservation(new("windows", "nodejs", "node.exe"), "22.4.1", "alias", "Active on PATH")
+            { ComponentName = "Node.js" };
+        var project = new ProjectManifest("app/package.json", [], null, null)
+        {
+            Node = new("TypeScript", [new(".nvmrc", "22")], "yarn", ["yarn.lock"], [], ["repo/package.json"])
+        };
+        var match = NodeMatcher.Match(project, "windows", [row], default);
+        var view = new ScanView(new("desktop", default, default, [row], [match.Link!])
+        {
+            Desktop = new(null, [new(project, match)])
+        });
+        Assert.Contains("0 runtimes", view.Summary);
+        Assert.Contains("1 Node.js", view.Summary);
+        Assert.Contains("Inferred project · app/package.json", Assert.Single(view.Installed).Details);
+        var card = Assert.Single(view.Projects);
+        Assert.Contains("TypeScript", card.Title);
+        Assert.Contains("yarn.lock", card.Details);
+        Assert.Contains(".nvmrc", card.Details);
+        Assert.Contains("Member of · repo/package.json", card.Details);
+        Assert.Empty(view.Warnings);
+    }
+
     private sealed class Fake : IDesktopScan, IScanSettingsStore
     {
         public ScanSettings? Settings;

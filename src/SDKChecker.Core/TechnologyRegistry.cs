@@ -14,6 +14,9 @@ public interface IInstallationDetector
 {
     Task<IReadOnlyList<InstallationObservation>> DetectAsync(
         string environmentId, CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<InstallationObservation>> DetectAsync(string environmentId,
+        CancellationToken token, Action<string> warn) => DetectAsync(environmentId, token);
 }
 
 public sealed record Technology(
@@ -50,6 +53,13 @@ public sealed class TechnologyRegistry
     public Technology? Find(string idOrAlias) => byName.GetValueOrDefault(idOrAlias);
 
     public static TechnologyRegistry BuiltIn { get; } = new([
+        new Technology(
+            Id: "nodejs",
+            DisplayName: "Node.js",
+            Aliases: ["node", "node.js"],
+            DiscoveryHints: ["node.exe", "NVM_HOME", "NVM_SYMLINK", "PATH"],
+            ProjectMarkers: ["package.json", ".nvmrc", ".node-version", "pnpm-workspace.yaml"],
+            Capabilities: TechnologyCapabilities.InstallationDiscovery | TechnologyCapabilities.ProjectRecognition),
         new Technology(
             Id: "dotnet-sdk",
             DisplayName: ".NET SDK",

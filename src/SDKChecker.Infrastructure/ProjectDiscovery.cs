@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using SDKChecker.Core;
 using SDKChecker.Infrastructure.DotNet;
+using SDKChecker.Infrastructure.Node;
 
 namespace SDKChecker.Infrastructure;
 
@@ -10,7 +11,7 @@ public sealed class ProjectDiscovery : IProjectDiscovery
     private static readonly HashSet<string> Ignored = new(Paths)
     {
         ".git", ".svn", ".hg", ".vs", ".venv", "venv", "bin", "obj", "node_modules",
-        "packages", ".nuget", "vendor", "dist", "$Recycle.Bin", "System Volume Information"
+        ".nuget", "vendor", "dist", "$Recycle.Bin", "System Volume Information"
     };
     private readonly Func<IEnumerable<string>> fixedDrives;
     private readonly Func<DirectoryInfo, IEnumerable<FileSystemInfo>> enumerate;
@@ -30,6 +31,7 @@ public sealed class ProjectDiscovery : IProjectDiscovery
             StringComparison.OrdinalIgnoreCase);
 
     private static bool Manifest(string path) =>
+        Paths.Equals(Path.GetFileName(path), "package.json") ||
         Path.GetExtension(path).ToLowerInvariant() is ".csproj" or ".fsproj" or ".vbproj";
 
     private static bool Inaccessible(Exception error) =>
@@ -38,8 +40,12 @@ public sealed class ProjectDiscovery : IProjectDiscovery
     private static void CheckDirectory(string path)
     {
         for (var directory = new DirectoryInfo(path); directory != null; directory = directory.Parent)
+        {
+            if (Paths.Equals(directory.Name.TrimEnd(' ', '.'), "node_modules"))
+                throw new IOException("Dependency tree excluded.");
             if ((File.GetAttributes(directory.FullName) & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0)
                 throw new IOException("Linked or offline folder.");
+        }
     }
 
     public async Task<DiscoveryResults> DiscoverAsync(ScanSettings settings, IReadOnlyList<ProjectResult> previous,
@@ -50,7 +56,10 @@ public sealed class ProjectDiscovery : IProjectDiscovery
             .Select(Normalize).Distinct(Paths).OrderBy(p => p.Length).ToArray();
         var excluded = settings.Exclusions.Select(Normalize).ToArray();
         var pins = settings.Pins.Select(Normalize).ToHashSet(Paths);
-        var found = new Dictionary<string, DotNetProject>(Paths);
+        var found = new Dictionary<string, ProjectManifest>(Paths);
+        var node = new NodeReader(token);
+        var yaml = new HashSet<string>(Paths);
+        var typescript = new HashSet<string>(Paths);
         var skipped = new List<string>();
         var unscanned = new HashSet<string>(excluded, Paths);
         var pending = new Stack<string>();
@@ -69,7 +78,13 @@ public sealed class ProjectDiscovery : IProjectDiscovery
             try
             {
                 if (!Manifest(file)) throw new IOException("Unsupported project extension.");
-                found.Add(file, await DotNetProjectReader.ReadAsync(file, token, boundary).ConfigureAwait(false));
+                if (Paths.Equals(Path.GetFileName(file), "package.json"))
+                {
+                    found.Add(file, await node.Read(file, boundary).ConfigureAwait(false));
+                    var workspace = Path.Combine(Path.GetDirectoryName(file)!, "pnpm-workspace.yaml");
+                    if (File.Exists(workspace)) yaml.Add(workspace);
+                }
+                else found.Add(file, await DotNetProjectReader.ReadAsync(file, token, boundary).ConfigureAwait(false));
             }
             catch (Exception error) when (Inaccessible(error)) { Skip(file, error.Message); }
         }
@@ -104,6 +119,11 @@ public sealed class ProjectDiscovery : IProjectDiscovery
                                 Skip(entry.FullName, "Linked or offline folder");
                             else pending.Push(entry.FullName);
                         }
+                        else if (entry.Extension.ToLowerInvariant() is ".ts" or ".tsx" or ".mts" or ".cts" &&
+                                 !entry.Name.EndsWith(".d.ts", StringComparison.OrdinalIgnoreCase) &&
+                                 (entry.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) == 0)
+                            typescript.Add(directory);
+                        else if (Paths.Equals(entry.Name, "pnpm-workspace.yaml")) yaml.Add(entry.FullName);
                         else if (Manifest(entry.Name))
                         {
                             if ((entry.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0)
@@ -127,6 +147,14 @@ public sealed class ProjectDiscovery : IProjectDiscovery
             await Read(pin, directory).ConfigureAwait(false);
         }
 
+        foreach (var directory in typescript)
+        {
+            token.ThrowIfCancellationRequested();
+            var file = Path.Combine(directory, "package.json");
+            if (found.TryGetValue(file, out var p) && p.Node is { } details)
+                found[file] = p with { Node = details with { Language = "TypeScript (source file)" } };
+        }
+        await NodeWorkspaces.Resolve(found, yaml, skipped, token).ConfigureAwait(false);
         var stale = new List<ProjectResult>();
         foreach (var result in previous)
         {

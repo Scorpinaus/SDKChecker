@@ -63,8 +63,8 @@ internal static class WindowsHosts
         }
     }
 
-    // Opening the version directory resolves junctions and symlinks in every ancestor.
-    public static string CanonicalDirectory(string path)
+    // Opening a file or directory resolves junctions and symlinks in every ancestor.
+    public static string CanonicalPath(string path)
     {
         const uint backupSemantics = 0x02000000;
         using var handle = CreateFileW(path, 0, FileShare.ReadWrite | FileShare.Delete,

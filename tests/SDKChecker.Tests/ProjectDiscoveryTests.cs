@@ -2,6 +2,7 @@ using System.Diagnostics;
 using SDKChecker.Core;
 using SDKChecker.Infrastructure;
 using SDKChecker.Infrastructure.Storage;
+using SDKChecker.Infrastructure.DotNet;
 using Xunit;
 
 namespace SDKChecker.Tests;
@@ -101,6 +102,12 @@ public sealed class ProjectDiscoveryTests : IDisposable
 
         try
         {
+            if (OperatingSystem.IsWindows())
+            {
+                var exe = Path.Combine(root.FullName, "node.exe");
+                File.WriteAllText(exe, "fixture");
+                Assert.Equal(WindowsHosts.CanonicalPath(exe), WindowsHosts.CanonicalPath(Path.Combine(link, "node.exe")));
+            }
             var results = await new ProjectDiscovery().DiscoverAsync(ScanSettings.ForFolder(root.FullName), [], progress, default);
             Assert.Single(results.Projects);
             Assert.Contains(link, Assert.Single(results.Skipped));

@@ -19,7 +19,7 @@ Review Settings before pressing F5. On a fresh installation Refresh includes
 all ready fixed drives. Startup only restores saved data. Clear roots turns
 off fixed drives and removes custom roots while retaining exclusions and pins.
 Use Add folder for individual roots, including removable and network drives.
-Pin individual .NET project files in Projects or Settings. Save settings or
+Pin individual package.json or .NET project files in Projects or Settings. Save settings or
 press Refresh to remember those choices. Esc cancels a scan.
 
 Discovery walks nested folders, deduplicates full Windows paths ignoring case,
@@ -57,12 +57,46 @@ directory. A second architecture may add rows beyond the default CLI listing.
 Use `SDKChecker.Infrastructure.DotNet.DotNetDiscovery.CreateRegistry()` to get
 the built-in catalog with Windows detectors attached. Call each detector with a
 local environment ID and pass the combined results to `Inventory.FromObservations`.
-The detectors look for machine registrations and standard Program Files hosts.
+The .NET detectors look for machine registrations and standard Program Files hosts.
 They do not execute arbitrary PATH entries. A private PATH-only host can therefore
 produce a mismatch in the comparison script. Discovery reads architecture from
 the host executable and resolves version directories through Windows file handles.
 Missing hosts, failed commands and invalid listings raise exceptions. Discard
 incomplete results on failure or cancellation.
+
+## Node.js and JavaScript
+
+Follow the [manual checks and temporary fixtures](tests/Node.md) to compare
+Windows inventory, workspace membership and cached results.
+
+- The Windows detector reads PE product metadata and architecture without launching Node.
+  It probes Program Files, LocalAppData, NODE_HOME, absolute drive paths on process PATH,
+  NVM_HOME, NVM_DIR, NVM_SYMLINK, common NVM folders and settings.txt root and path.
+  It checks vX.Y.Z folders and versions/node/vX.Y.Z for node.exe and NVM architecture variants.
+  The final Windows file path groups aliases. Different paths remain distinct even at equal versions.
+  PATH order and NVM selection are separate observations. Metadata is self-reported.
+  Shell functions, shims, POSIX binaries and other managers' private inventories are outside scope.
+- package.json identifies a JavaScript package. Local tsconfig.json or immediate TypeScript
+  sources refine that label. A TypeScript dependency alone is marked inferred. Nested
+  packages are independent. Discovery now traverses packages directories, while
+  node_modules is excluded even for directly selected roots and pins.
+- Each nearest .nvmrc and .node-version within scope applies alongside the package's
+  engines.node and volta.node. The [SemanticVersioning library](https://www.nuget.org/packages/SemanticVersioning/3.0.0)
+  checks all rules together, including common partial, wildcard, comparator, caret, tilde,
+  hyphen and OR ranges. A single compatible installation yields an inferred link.
+  Multiple candidates, conflicts, missing rules, unsupported aliases such as lts/* and
+  malformed files remain unresolved. No script or shell execution confirms runtime use.
+- packageManager declarations take priority over npm, Yarn or pnpm lockfile hints.
+  Disagreement raises a warning. A member without local evidence can inherit its nearest
+  matched workspace manager. Lockfiles do not verify installed software.
+- npm and Yarn workspaces arrays and workspaces.packages lists are supported.
+  An explicit pnpm-workspace.yaml packages block or simple inline list takes precedence.
+  Only scanned package directories can match. Use relative forward-slash paths,
+  * and ? within a segment, ** across segments and leading ! exclusions.
+  Negatives win. Parent traversal, braces, character classes, extended globs,
+  implicit pnpm defaults and general YAML syntax are unsupported.
+  Limits are 256 patterns of 256 characters each, 256 characters per version rule,
+  4 MB per package manifest and 64 KiB per auxiliary text file.
 
 ## Verify SQLite storage
 
