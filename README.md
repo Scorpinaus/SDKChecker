@@ -139,3 +139,54 @@ location. Keep the path actually seen in `ObservedLocation`. Core compares
 the environment ID, technology ID and canonical location exactly, preserving
 case-sensitive paths. [Inventory tests](tests/SDKChecker.Tests/InventoryTests.cs)
 show how different sources and observed versions remain available as evidence.
+
+## Verify .NET project matching
+
+From the SDKChecker root on Windows, use PowerShell and a stable installed SDK. The helper runs discovery and reads project files as data. It never builds the inspected project or writes the application database.
+
+### Compulsory checks
+
+```powershell
+dotnet --list-sdks
+dotnet run --file tests/Check-Matching.cs
+```
+
+1. Compare the first live SDK version and directory with the CLI listing for that host. The helper pins the first stable SDK in a temporary parent folder. Check that the project lists both `net6.0` and `net8.0` independently of that pin. Expect `Inferred` and one ProjectLink with the exact canonical SDK directory, project path, global.json path, policy and selected version. If multiple installations provide the pin, expect `Ambiguous` instead.
+2. Check that the simulated copy yields `Ambiguous` with two identities and the empty inventory yields `Unavailable`. The remaining cases should print `MissingPin`, `Unsupported`, then `InvalidManifest` twice for JSON and XML. None should print a ProjectLink. The helper deletes its own temporary folder.
+3. Exercise patch fallback against the baseline installation. Run from the same repository root. Adjust the requested patch to an earlier patch in your installed feature band if necessary.
+
+```powershell
+$fixture = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
+$project = Join-Path $fixture.FullName 'Single.csproj'
+$globalFile = Join-Path $fixture.FullName 'global.json'
+Set-Content $project '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>'
+Set-Content $globalFile '{"sdk":{"version":"10.0.300","allowPrerelease":false}}'
+dotnet run --file tests/Check-Matching.cs -- $project
+Set-Content $globalFile '{"sdk":{"version":"10.0.300","rollForward":"disable"}}'
+dotnet run --file tests/Check-Matching.cs -- $project
+```
+
+With only 10.0.303 installed, expect `net8.0` and an inferred 10.0.303 via patch, then `Unavailable` without a link. If 10.0.300 is installed, both runs select it.
+
+### Optional checks
+
+- Reuse the fixture with `{"sdk":{"version":"10.0.100","rollForward":"latestFeature","allowPrerelease":false}}`. Rerun the last command and expect the highest stable 10.0 SDK at or above the pin. Add `"paths":["$host$"]` inside sdk and expect `Unsupported`.
+- Pass a local .csproj, .fsproj or .vbproj as the argument instead. Verify the closest ancestor global.json wins. With no pin expect `MissingPin`, even when a framework resembles an installed SDK version.
+- Run `dotnet test SDKChecker.slnx --no-build --filter FullyQualifiedName~DotNetProjectTests` after building to repeat the isolated policy, cancellation and SQLite checks.
+
+When finished, remove only the files and empty folder created above.
+
+```powershell
+Remove-Item -LiteralPath $project, $globalFile
+Remove-Item -LiteralPath $fixture.FullName
+```
+
+### Resolver scope
+
+The [Microsoft global.json reference](https://learn.microsoft.com/en-us/dotnet/core/tools/global-json) describes host selection and prerelease defaults. This matcher assumes standalone project lookup starting in the project's directory. A solution, CLI working directory or Visual Studio settings may change actual behavior. A link is an inference within the supplied environment and inventory. It cannot establish the active executable, build compatibility or completeness of discovery.
+
+- Read direct literal TargetFramework and TargetFrameworks declarations only. No imports, targets, DTDs or property evaluation. Conditional or computed direct framework values stop matching. XML is limited to four million characters and JSON to four million bytes. JSON comments are accepted. A broken nearest file stops lookup.
+- Require a full numeric SDK pin for stable selection. Never roll backward. `disable` requires equality. Default `patch` prefers equality then the highest compatible patch within the same feature band (third component divided by 100 using integer division).
+- `feature`, `minor` and `major` take the highest patch in the nearest eligible band within the same major/minor, same major or any major respectively. `latestPatch`, `latestFeature`, `latestMinor` and `latestMajor` maximize the version within the corresponding scope.
+- CLI previews default to enabled. Explicit false excludes previews for stable pins. Preview pins require exact `disable` with previews enabled. Potential preview ordering, metadata, unknown policies and extra sdk fields including paths remain unresolved. Even unpinned latestMajor produces no project link.
+- Compare each discovery listing source independently. Collapse winners by environment, technology and canonical location. Multiple distinct winners remain candidates. Only a unique winner creates a persistable link. Unresolved diagnostics stay in memory.
