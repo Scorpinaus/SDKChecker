@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using SDKChecker.Core;
+using SDKChecker.Infrastructure;
 using SDKChecker.Infrastructure.DotNet;
 using SDKChecker.Infrastructure.Storage;
 using Xunit;
@@ -40,7 +41,7 @@ public sealed class DesktopScanTests : IDisposable, IProgress<string>
 
     private DesktopScan Open() => new(new TechnologyRegistry(TechnologyRegistry.BuiltIn.Entries.Select(t =>
         t with { Detector = t.Id == "dotnet-sdk" ? detector : new EmptyDetector() })),
-        new DotNetProjectReader(), new SqliteScanStore(Database));
+        new ProjectDiscovery(), new SqliteScanStore(Database));
 
     private sealed class EmptyDetector : IInstallationDetector
     {
@@ -61,8 +62,8 @@ public sealed class DesktopScanTests : IDisposable, IProgress<string>
         Fixture();
         File.WriteAllText(Path.Combine(Folder, "Broken.fsproj"), "<");
         Assert.Null(await Open().RestoreAsync(default));
-        var saved = await Open().RefreshAsync(Folder, this, default);
-        Assert.Equal(6, stages.Count);
+        var saved = await Open().RefreshAsync(ScanSettings.ForFolder(Folder), this, default);
+        Assert.Contains("Searching selected locations…", stages);
         Assert.Contains("Saving", stages.Last());
         Directory.Delete(Folder, true);
         detector.Fail = true;
@@ -80,16 +81,19 @@ public sealed class DesktopScanTests : IDisposable, IProgress<string>
     }
 
     [Fact]
-    public async Task ScopeExcludesParentsAndDescendantsAndPreservesOtherFolders()
+    public async Task ScopeExcludesParentsAndIncludesDescendantsAndPreservesOtherFolders()
     {
         Fixture();
         File.Move(Path.Combine(Folder, "global.json"), Path.Combine(root.FullName, "global.json"));
         File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(Folder, "nested")).FullName, "A.vbproj"), "<Project/>");
-        var first = await Open().RefreshAsync(Folder, this, default);
-        Assert.Equal(SdkMatchStatus.MissingPin, Assert.Single(first.Desktop!.Projects).Match.Status);
-        await Open().RefreshAsync(null, this, default);
-        Assert.Null((await Open().RestoreAsync(default))!.Desktop!.Folder);
-        Assert.Equal(Folder, (await new SqliteScanStore(Database).LoadAsync(first.Scope, default))!.Desktop!.Folder);
+        var first = await Open().RefreshAsync(ScanSettings.ForFolder(Folder), this, default);
+        Assert.Equal(2, first.Desktop!.Projects.Count);
+        Assert.All(first.Desktop.Projects, p => Assert.Equal(SdkMatchStatus.MissingPin, p.Match.Status));
+        await Open().RefreshAsync(ScanSettings.InventoryOnly, this, default);
+        var restored = (await Open().RestoreAsync(default))!.Desktop!;
+        Assert.Empty(restored.Settings!.Roots);
+        Assert.Equal(2, restored.Projects.Count);
+        Assert.All(restored.Projects, p => Assert.True(p.Stale));
     }
 
     [Fact]
@@ -97,7 +101,7 @@ public sealed class DesktopScanTests : IDisposable, IProgress<string>
     {
         Fixture();
         detector.Duplicate = true;
-        await Open().RefreshAsync(Folder, this, default);
+        await Open().RefreshAsync(ScanSettings.ForFolder(Folder), this, default);
         var restored = (await Open().RestoreAsync(default))!;
         var match = Assert.Single(restored.Desktop!.Projects).Match;
         Assert.Equal(SdkMatchStatus.Ambiguous, match.Status);
@@ -110,21 +114,36 @@ public sealed class DesktopScanTests : IDisposable, IProgress<string>
     {
         Fixture();
         var scan = Open();
-        var original = await scan.RefreshAsync(Folder, this, default);
+        var original = await scan.RefreshAsync(ScanSettings.ForFolder(Folder), this, default);
         detector.Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         using var cancel = new CancellationTokenSource();
-        var pending = scan.RefreshAsync(null, this, cancel.Token);
+        var pending = scan.RefreshAsync(ScanSettings.InventoryOnly, this, cancel.Token);
         await detector.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => scan.RefreshAsync(null, this, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => scan.RefreshAsync(ScanSettings.InventoryOnly, this, default));
         cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
         detector.Entered = null;
         detector.Fail = true;
-        await Assert.ThrowsAsync<IOException>(() => scan.RefreshAsync(null, this, default));
+        await Assert.ThrowsAsync<IOException>(() => scan.RefreshAsync(ScanSettings.InventoryOnly, this, default));
         detector.Fail = false;
-        await Assert.ThrowsAsync<DirectoryNotFoundException>(() =>
-            scan.RefreshAsync(Path.Combine(Folder, "absent"), this, default));
+
         Assert.Equal(original.CompletedAt, (await Open().RestoreAsync(default))!.CompletedAt);
+    }
+
+    [Fact]
+    public async Task MissingRootRestoresStaleEvidenceWithoutCurrentLinks()
+    {
+        Fixture();
+        var scope = ScanSettings.ForFolder(Folder);
+        var saved = await Open().RefreshAsync(scope, this, default);
+        Directory.Delete(Folder, true);
+        await Open().RefreshAsync(scope, this, default);
+        var restored = (await Open().RestoreAsync(default))!;
+        var old = Assert.Single(restored.Desktop!.Projects);
+        Assert.True(old.Stale);
+        Assert.Equal(Assert.Single(saved.ProjectLinks), old.Match.Link);
+        Assert.Single(restored.Desktop.Skipped);
+        Assert.Empty(restored.ProjectLinks);
     }
 
     private void Execute(string sql)
@@ -146,10 +165,10 @@ public sealed class DesktopScanTests : IDisposable, IProgress<string>
         Assert.Null(await Open().RestoreAsync(default));
         Assert.Equal(now, (await store.LoadAsync("legacy", default))!.CompletedAt);
         Fixture();
-        var original = await Open().RefreshAsync(Folder, this, default);
+        var original = await Open().RefreshAsync(ScanSettings.ForFolder(Folder), this, default);
         Execute("CREATE TRIGGER test BEFORE INSERT ON desktop_results BEGIN SELECT RAISE(ABORT,'fail'); END;");
         File.Delete(Path.Combine(Folder, "global.json"));
-        await Assert.ThrowsAsync<SqliteException>(() => Open().RefreshAsync(Folder, this, default));
+        await Assert.ThrowsAsync<SqliteException>(() => Open().RefreshAsync(ScanSettings.ForFolder(Folder), this, default));
         var restored = (await Open().RestoreAsync(default))!;
         Assert.Equal(original.CompletedAt, restored.CompletedAt);
         Assert.Equal(Assert.Single(original.ProjectLinks), Assert.Single(restored.Desktop!.Projects).Match.Link);

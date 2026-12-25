@@ -4,134 +4,131 @@ using SDKChecker.Core;
 
 namespace SDKChecker.Desktop;
 
-public sealed record ResultCard(string Title, string Details);
-
-public sealed class ScanView
-{
-    public string Summary { get; }
-    public string LastScan { get; }
-    public string InstalledHeading { get; }
-    public string ProjectsHeading { get; }
-    public IReadOnlyList<ResultCard> Installed { get; }
-    public IReadOnlyList<ResultCard> Projects { get; }
-    public IReadOnlyList<ResultCard> Warnings { get; }
-
-    public ScanView(ScanSnapshot? snapshot)
-    {
-        var inventory = Inventory.FromObservations(snapshot?.Observations ?? []);
-        var results = snapshot?.Desktop?.Projects ?? [];
-        var links = (snapshot?.ProjectLinks ?? []).ToLookup(l => l.InstallationId);
-        var sdkCount = inventory.Count(i => i.Id.TechnologyId == "dotnet-sdk");
-        var unresolved = results.Where(r => r.Match.Status != SdkMatchStatus.Inferred).ToArray();
-        Summary = snapshot == null ? "Choose Refresh to discover Windows .NET installations." :
-            $"{sdkCount} SDKs    ·    {inventory.Count - sdkCount} runtimes    ·    {results.Count} projects";
-        LastScan = snapshot == null ? "No successful scan yet" :
-            $"Last successful scan   {snapshot.CompletedAt.ToLocalTime():G}\n{snapshot.Desktop?.Folder ?? "Inventory only"}";
-        InstalledHeading = inventory.Count > 0 ? "Windows installations" :
-            snapshot == null ? "Refresh to list SDKs and runtimes." : "No SDKs or runtimes found.";
-        ProjectsHeading = results.Count > 0 ? "Project requirements" :
-            snapshot?.Desktop?.Folder == null ? "Choose a folder, then Refresh to inspect its project files." :
-            "No .csproj, .fsproj or .vbproj files in this folder.";
-        Installed = inventory.Select(i =>
-        {
-            var evidence = i.Evidence.Select(e => $"{e.Version} · {e.Architecture ?? "Unknown architecture"} · {e.Source}\n{e.ObservedLocation}");
-            var linked = links[i.Id].Select(l => $"Inferred project · {l.ProjectPath}");
-            return new ResultCard($"{i.Evidence[0].ComponentName ?? i.Id.TechnologyId}  {i.Evidence[0].Version}  {i.Evidence[0].Architecture}",
-                string.Join("\n", new[] { $"Canonical path · {i.Id.CanonicalLocation}" }.Concat(evidence).Concat(linked)));
-        }).ToArray();
-        Projects = results.Select(r =>
-        {
-            var p = r.Project;
-            var frameworks = p.TargetFrameworks.Count == 0 ? "None read" : string.Join(", ", p.TargetFrameworks);
-            var candidates = r.Match.Candidates.Select(c => $"\n{(r.Match.Link == null ? "Candidate" : "Inferred SDK")} · {c.CanonicalLocation}");
-            return new ResultCard($"{Label(r.Match.Status)} · {p.ProjectPath}",
-                $"Target frameworks · {frameworks}\nglobal.json · {p.GlobalJsonPath ?? "None read in this folder"}\n" +
-                $"SDK requirement · {p.Sdk?.Version ?? "No pin read"}\n{r.Match.Evidence}" + string.Concat(candidates));
-        }).ToArray();
-        Warnings = unresolved.Select(r => new ResultCard($"{Label(r.Match.Status)} · {r.Project.ProjectPath}", r.Match.Evidence)).ToArray();
-    }
-
-    private static string Label(SdkMatchStatus status) => status switch
-    {
-        SdkMatchStatus.MissingPin => "Missing SDK pin",
-        SdkMatchStatus.InvalidManifest => "Invalid manifest",
-        _ => status.ToString()
-    };
-}
+public sealed record Location(string Kind, string Path);
 
 public sealed class WorkspaceViewModel : INotifyPropertyChanged
 {
     private readonly IDesktopScan scan;
-    private readonly Command refresh, cancel, chooseFolder, clearFolder;
+    private readonly IScanSettingsStore settingsStore;
+    private readonly List<Command> commands = [];
     private CancellationTokenSource? active;
     private string status = "Ready";
+    private ScanSettings settings = ScanSettings.InventoryOnly with { AllFixed = true };
     public string Status { get => status; private set { status = value; Changed(nameof(Status)); } }
-    public string? Folder { get; private set; }
     public ScanView Results { get; private set; } = new(null);
     public bool Busy => active != null;
-    public ICommand Refresh => refresh;
-    public ICommand Cancel => cancel;
-    public ICommand ChooseFolder => chooseFolder;
-    public ICommand ClearFolder => clearFolder;
+    public bool CanEdit => !Busy;
+    public bool AllFixed
+    {
+        get => settings.AllFixed;
+        set { if (!Busy && value != AllFixed) Select(settings with { AllFixed = value }); }
+    }
+    public IEnumerable<Location> Locations => settings.Roots.Select(p => new Location("Folder", p))
+        .Concat(settings.Exclusions.Select(p => new Location("Exclude", p)))
+        .Concat(settings.Pins.Select(p => new Location("Pin", p)));
+    public string Scope => (AllFixed ? "All ready fixed drives · " : "") +
+        $"{settings.Roots.Count} folders · {settings.Exclusions.Count} exclusions · {settings.Pins.Count} pins";
+    public ICommand Refresh { get; }
+    public ICommand Cancel { get; }
+    public ICommand ChooseFolder { get; }
+    public ICommand ClearFolder { get; }
+    public ICommand Exclude { get; }
+    public ICommand Pin { get; }
+    public ICommand Remove { get; }
+    public ICommand Save { get; }
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    public WorkspaceViewModel(IDesktopScan scan, Func<string?> pick)
+    public WorkspaceViewModel(IDesktopScan scan, IScanSettingsStore settingsStore,
+        Func<string?> pickFolder, Func<string?> pickProject)
     {
         this.scan = scan;
-        refresh = new(async () => await RefreshAsync(), () => !Busy);
-        cancel = new(CancelScan, () => active is { IsCancellationRequested: false });
-        chooseFolder = new(() =>
+        this.settingsStore = settingsStore;
+        Refresh = Bind(async _ => await RefreshAsync());
+        Cancel = Bind(_ => CancelScan(), () => active is { IsCancellationRequested: false });
+        ChooseFolder = Bind(_ => Pick(pickFolder, path => settings with { Roots = Add(settings.Roots, path) }));
+        Exclude = Bind(_ => Pick(pickFolder, path => settings with { Exclusions = Add(settings.Exclusions, path) }));
+        Pin = Bind(_ => Pick(pickProject, path => settings with { Pins = Add(settings.Pins, path) }));
+        ClearFolder = Bind(_ => Select(settings with { AllFixed = false, Roots = [] }));
+        Remove = Bind(item =>
         {
-            try
+            if (item is not Location location) return;
+            Select(location.Kind switch
             {
-                if (pick() is string folder) Select(folder);
-            }
-            catch (Exception error) { Status = $"Folder selection failed. {error.Message}"; }
-        }, () => !Busy);
-        clearFolder = new(() => Select(null), () => !Busy && Folder != null);
+                "Pin" => settings with { Pins = settings.Pins.Except([location.Path]).ToArray() },
+                "Exclude" => settings with { Exclusions = settings.Exclusions.Except([location.Path]).ToArray() },
+                _ => settings with { Roots = settings.Roots.Except([location.Path]).ToArray() }
+            });
+        });
+        Save = Bind(async _ => await SaveAsync());
     }
 
-    private void Select(string? folder)
+    private ICommand Bind(Action<object?> action, Func<bool>? enabled = null)
     {
-        Folder = folder;
-        Status = "Selection changed. Refresh to update results.";
-        Changed(nameof(Folder));
-        UpdateCommands();
+        var command = new Command(action, enabled ?? (() => CanEdit));
+        commands.Add(command);
+        return command;
     }
 
-    public Task RestoreAsync() => RunAsync(restore: true);
-    public Task RefreshAsync() => RunAsync(restore: false);
+    private static string[] Add(IReadOnlyList<string> paths, string path) =>
+        paths.Append(path).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
-    private async Task RunAsync(bool restore)
+    private void Pick(Func<string?> picker, Func<string, ScanSettings> change)
+    {
+        try { if (picker() is string path) Select(change(path)); }
+        catch (Exception error) { Status = $"Selection failed. {error.Message}"; }
+    }
+
+    private void Select(ScanSettings value)
+    {
+        settings = value;
+        Status = "Selection changed. Save or refresh to remember it.";
+        Changed(nameof(AllFixed));
+        Changed(nameof(Locations));
+        Changed(nameof(Scope));
+    }
+
+    private enum Operation { Restore, Refresh, Save }
+    public Task RestoreAsync() => RunAsync(Operation.Restore);
+    public Task RefreshAsync() => RunAsync(Operation.Refresh);
+    public Task SaveAsync() => RunAsync(Operation.Save);
+
+    private async Task RunAsync(Operation operation)
     {
         if (Busy) return;
         using var source = new CancellationTokenSource();
         active = source;
         UpdateCommands();
-        Status = restore ? "Loading saved results…" : "Starting refresh…";
+        Status = $"{operation}…";
         var progress = new Progress<string>(message =>
         {
             if (active == source && !source.IsCancellationRequested) Status = message;
         });
         try
         {
-            var snapshot = restore ? await scan.RestoreAsync(source.Token)
-                : await scan.RefreshAsync(Folder, progress, source.Token);
-            if (snapshot == null) { Status = "Ready for first refresh"; return; }
+            ScanSnapshot? snapshot;
+            if (operation == Operation.Restore)
+            {
+                snapshot = await scan.RestoreAsync(source.Token);
+                var saved = await settingsStore.LoadSettingsAsync(source.Token);
+                Select(saved ?? snapshot?.Desktop?.Settings ?? (snapshot?.Desktop?.Folder is string folder
+                    ? ScanSettings.ForFolder(folder) : snapshot == null ? settings : ScanSettings.InventoryOnly));
+                if (snapshot == null) { Status = "Review Settings before the first refresh."; return; }
+            }
+            else
+            {
+                await settingsStore.SaveSettingsAsync(settings, source.Token);
+                if (operation == Operation.Save) { Status = "Settings saved."; return; }
+                snapshot = await scan.RefreshAsync(settings, progress, source.Token);
+            }
             Results = await Task.Run(() => new ScanView(snapshot));
             Changed(nameof(Results));
-            Folder = snapshot.Desktop?.Folder;
-            Changed(nameof(Folder));
-            Status = restore ? "Showing saved results" : "Refresh complete";
+            Status = operation == Operation.Restore ? "Showing saved results" : "Refresh complete";
         }
         catch (OperationCanceledException) when (source.IsCancellationRequested)
         {
             Status = "Cancelled. Saved results unchanged.";
         }
-        catch (Exception error)
-        {
-            Status = $"{(restore ? "Restore" : "Refresh")} failed. {error.Message}";
-        }
+        catch (Exception error) { Status = $"{operation} failed. {error.Message}"; }
         finally
         {
             active = null;
@@ -150,17 +147,15 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged
     private void UpdateCommands()
     {
         Changed(nameof(Busy));
-        refresh.Update();
-        cancel.Update();
-        chooseFolder.Update();
-        clearFolder.Update();
+        Changed(nameof(CanEdit));
+        foreach (var command in commands) command.Update();
     }
 
-    private sealed class Command(Action action, Func<bool> enabled) : ICommand
+    private sealed class Command(Action<object?> action, Func<bool> enabled) : ICommand
     {
         public event EventHandler? CanExecuteChanged;
         public bool CanExecute(object? parameter) => enabled();
-        public void Execute(object? parameter) { if (enabled()) action(); }
+        public void Execute(object? parameter) { if (enabled()) action(parameter); }
         public void Update() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
     }
 }

@@ -59,13 +59,13 @@
     </Window.InputBindings>
     <DockPanel Margin="16,10">
         <WrapPanel DockPanel.Dock="Top">
-            <Button Content="_Folder…" Command="{Binding ChooseFolder}" ToolTip="Select a project folder"/>
-            <Button Content="Clear" Command="{Binding ClearFolder}" Margin="6,0,16,0"/>
+            <Button Content="Add _folder…" Command="{Binding ChooseFolder}" ToolTip="Select a project folder"/>
+            <Button Content="Clear roots" Command="{Binding ClearFolder}" Margin="6,0,16,0"/>
             <Button Content="_Refresh" Command="{Binding Refresh}" ToolTip="Refresh (F5)" Margin="0,0,6,0"/>
             <Button Content="Cancel" Command="{Binding Cancel}" ToolTip="Cancel (Esc)"/>
         </WrapPanel>
-        <TextBlock DockPanel.Dock="Top" Text="{Binding Folder, TargetNullValue='Inventory only · Select a folder to include projects'}"
-                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Folder}" Margin="2,6,2,10"/>
+        <TextBlock DockPanel.Dock="Top" Text="{Binding Scope}"
+                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Scope}" Margin="2,6,2,10"/>
         <ProgressBar DockPanel.Dock="Bottom" Height="4" IsIndeterminate="{Binding Busy}"
                      Visibility="{Binding Busy, Converter={StaticResource VisibleIf}}"/>
         <ScrollViewer DockPanel.Dock="Bottom" MaxHeight="58" VerticalScrollBarVisibility="Auto" Margin="0,6">
@@ -78,9 +78,9 @@
                     <TextBlock DockPanel.Dock="Top" Text="{Binding Results.Summary}" Style="{StaticResource Heading}"/>
                     <TextBlock DockPanel.Dock="Top" Text="{Binding Results.LastScan}" Margin="4,0,4,6"
                                TextTrimming="CharacterEllipsis" ToolTip="{Binding Results.LastScan}"/>
-                    <TextBlock DockPanel.Dock="Top" Text="{Binding Results.Warnings.Count, StringFormat='Unresolved projects   {0}'}"
+                    <TextBlock DockPanel.Dock="Top" Text="{Binding Results.Warnings.Count, StringFormat='Warnings and stale results   {0}'}"
                                Margin="4,0,4,4" FontWeight="SemiBold"/>
-                    <ListBox Style="{StaticResource Cards}" ItemsSource="{Binding Results.Warnings}" AutomationProperties.Name="Unresolved projects"/>
+                    <ListBox Style="{StaticResource Cards}" ItemsSource="{Binding Results.Warnings}" AutomationProperties.Name="Warnings and stale results"/>
                 </DockPanel>
             </TabItem>
             <TabItem Header="Installed">
@@ -91,9 +91,40 @@
             </TabItem>
             <TabItem Header="Projects">
                 <DockPanel>
-                    <TextBlock DockPanel.Dock="Top" Text="{Binding Results.ProjectsHeading}" Style="{StaticResource Heading}"/>
+                    <DockPanel DockPanel.Dock="Top">
+                        <Button DockPanel.Dock="Right" Content="Pin project…" Command="{Binding Pin}" VerticalAlignment="Center"/>
+                        <TextBlock Text="{Binding Results.ProjectsHeading}" Style="{StaticResource Heading}"/>
+                    </DockPanel>
                     <ListBox Style="{StaticResource Cards}" ItemsSource="{Binding Results.Projects}" AutomationProperties.Name="Projects"/>
                 </DockPanel>
+            </TabItem>
+            <TabItem Header="Settings">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="6" IsEnabled="{Binding CanEdit}">
+                        <TextBlock Text="Project discovery" Style="{StaticResource Heading}"/>
+                        <CheckBox Content="All ready fixed drives" IsChecked="{Binding AllFixed}"/>
+                        <TextBlock TextWrapping="Wrap" Margin="0,6,0,10"
+                                   Text="Refresh searches subfolders. Add removable or network locations explicitly. Excluded folders also block pins. Clear roots keeps your exclusions and pins."/>
+                        <WrapPanel>
+                            <Button Content="Add folder…" Command="{Binding ChooseFolder}" Margin="0,0,6,6"/>
+                            <Button Content="Exclude folder…" Command="{Binding Exclude}" Margin="0,0,6,6"/>
+                            <Button Content="Pin project…" Command="{Binding Pin}" Margin="0,0,6,6"/>
+                            <Button Content="Save settings" Command="{Binding Save}" Margin="0,0,6,6"/>
+                        </WrapPanel>
+                        <ItemsControl ItemsSource="{Binding Locations}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <DockPanel Margin="0,6">
+                                        <Button DockPanel.Dock="Right" Content="Remove" CommandParameter="{Binding}"
+                                                Command="{Binding DataContext.Remove, RelativeSource={RelativeSource AncestorType=Window}}"/>
+                                        <TextBlock DockPanel.Dock="Left" Text="{Binding Kind}" Width="70" Foreground="#87E5FF"/>
+                                        <TextBlock Text="{Binding Path}" TextWrapping="Wrap" Margin="0,0,10,0"/>
+                                    </DockPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </ScrollViewer>
             </TabItem>
         </TabControl>
     </DockPanel>

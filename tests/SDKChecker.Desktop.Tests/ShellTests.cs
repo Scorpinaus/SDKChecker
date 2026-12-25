@@ -75,14 +75,14 @@ public class ShellTests
         var root = Assert.IsType<DockPanel>(window.Content);
         var tabs = Assert.Single(root.Children.OfType<TabControl>());
         var items = tabs.Items.Cast<TabItem>().ToArray();
-        Assert.Equal(new[] { "Dashboard", "Installed", "Projects" }, items.Select(i => i.Header));
+        Assert.Equal(new[] { "Dashboard", "Installed", "Projects", "Settings" }, items.Select(i => i.Header));
         var focus = window.GetBindingExpression(FocusManager.FocusedElementProperty)!;
         Assert.Same(items[0], window.FindName(focus.ParentBinding.ElementName));
         Assert.Equal(0, tabs.SelectedIndex);
         var views = items.Select(i => i.Content).ToArray();
-        Assert.Equal(3, views.Distinct().Count());
+        Assert.Equal(4, views.Distinct().Count());
 
-        foreach (int index in new[] { 0, 1, 2, 0 })
+        foreach (int index in new[] { 0, 1, 2, 3, 0 })
         {
             tabs.SelectedIndex = index;
             foreach (var size in new[] { new Size(880, 540), new Size(410, 270) })
@@ -93,8 +93,15 @@ public class ShellTests
                 Assert.Same(views[index], tabs.SelectedContent);
                 Assert.True(items[index].Focusable);
                 Assert.NotNull(items[index].FocusVisualStyle);
+                if (index == 3)
+                {
+                    var scroll = Assert.IsType<ScrollViewer>(tabs.SelectedContent);
+                    Assert.True(scroll.ViewportHeight > 0);
+                    continue;
+                }
                 var view = Assert.IsType<DockPanel>(tabs.SelectedContent);
-                var message = Assert.IsType<TextBlock>(view.Children[0]);
+                var message = index == 2 ? ((DockPanel)view.Children[0]).Children.OfType<TextBlock>().Single()
+                    : Assert.IsType<TextBlock>(view.Children[0]);
                 Assert.Contains("Refresh", message.Text);
                 Assert.Equal(TextWrapping.Wrap, message.TextWrapping);
                 Assert.InRange(message.ActualWidth, 1, size.Width);

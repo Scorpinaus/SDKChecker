@@ -14,12 +14,21 @@ dotnet test SDKChecker.slnx --no-build
 ```
 
 Run `dotnet run --project src/SDKChecker.Desktop` to open the desktop shell.
-Use Ctrl+Tab and Ctrl+Shift+Tab to cycle through Dashboard, Installed and Projects.
-Press F5 to refresh Windows .NET inventory or Esc to cancel. Choose Folder before
-refreshing to include the direct .csproj, .fsproj and .vbproj files and global.json
-in that folder only. Clear returns to inventory-only mode on the next refresh.
-The standalone matching helper below also searches ancestors. The desktop does
-not follow linked manifests, inspect nested folders or run project code.
+Use Ctrl+Tab and Ctrl+Shift+Tab to cycle through the four tabs.
+Review Settings before pressing F5. On a fresh installation Refresh includes
+all ready fixed drives. Startup only restores saved data. Clear roots turns
+off fixed drives and removes custom roots while retaining exclusions and pins.
+Use Add folder for individual roots, including removable and network drives.
+Pin individual .NET project files in Projects or Settings. Save settings or
+press Refresh to remember those choices. Esc cancels a scan.
+
+Discovery walks nested folders, deduplicates full Windows paths ignoring case,
+and skips linked and offline entries, build outputs, dependency trees and
+VCS metadata. Explicit exclusions apply even to pins. The nearest global.json
+up to the outermost selected root supplies SDK requirements. A pin outside
+the roots uses its own directory. No project code runs. See Dashboard for
+skipped locations. Unscanned projects retain their historical evidence as
+stale entries. Only freshly matched projects appear under Installed.
 See the [desktop verification guide](tests/Desktop.md) for isolated fixtures.
 
 ## Projects
@@ -64,10 +73,12 @@ in the scope succeeds, including when the result is empty. Other statuses
 return false. Use `LoadAsync` with the same scope and pass the restored
 observations to `Inventory.FromObservations`. A missing scope returns null.
 
-Desktop scopes use `desktop:windows:` followed by the selected absolute folder
-or an empty suffix for inventory alone. The additive `desktop_results` table
+The desktop maintains a merged `desktop:workspace` snapshot. Earlier
+`desktop:windows:` snapshots remain readable and their last selection
+seeds Settings on upgrade. A separate `scan_settings` row persists the
+chosen scope independently of cancellation or scan failure. The `desktop_results` table
 references the scan with cascading deletion. Its `details_v1` JSON column
-preserves the folder, declarations, match status by name, evidence, candidates
+preserves scope, skipped locations, stale flags, declarations, match status, evidence, candidates
 and inferred link for each project. The existing link table supports reverse
 lookup. One transaction replaces both representations. The highest surviving
 desktop ordinal identifies the last committed desktop scan independently of

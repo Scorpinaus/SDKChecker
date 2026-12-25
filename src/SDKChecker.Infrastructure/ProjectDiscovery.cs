@@ -1,0 +1,149 @@
+using System.Diagnostics;
+using SDKChecker.Core;
+using SDKChecker.Infrastructure.DotNet;
+
+namespace SDKChecker.Infrastructure;
+
+public sealed class ProjectDiscovery : IProjectDiscovery
+{
+    private static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
+    private static readonly HashSet<string> Ignored = new(Paths)
+    {
+        ".git", ".svn", ".hg", ".vs", ".venv", "venv", "bin", "obj", "node_modules",
+        "packages", ".nuget", "vendor", "dist", "$Recycle.Bin", "System Volume Information"
+    };
+    private readonly Func<IEnumerable<string>> fixedDrives;
+    private readonly Func<DirectoryInfo, IEnumerable<FileSystemInfo>> enumerate;
+
+    public ProjectDiscovery() : this(
+        () => DriveInfo.GetDrives().Where(d => d.DriveType == DriveType.Fixed && d.IsReady).Select(d => d.Name),
+        directory => directory.EnumerateFileSystemInfos()) { }
+
+    internal ProjectDiscovery(Func<IEnumerable<string>> fixedDrives,
+        Func<DirectoryInfo, IEnumerable<FileSystemInfo>> enumerate)
+        => (this.fixedDrives, this.enumerate) = (fixedDrives, enumerate);
+
+    private static string Normalize(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+
+    private static bool Within(string path, string root) => Paths.Equals(path, root) ||
+        path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar,
+            StringComparison.OrdinalIgnoreCase);
+
+    private static bool Manifest(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".csproj" or ".fsproj" or ".vbproj";
+
+    private static bool Inaccessible(Exception error) =>
+        error is IOException or UnauthorizedAccessException or System.Security.SecurityException;
+
+    private static void CheckDirectory(string path)
+    {
+        for (var directory = new DirectoryInfo(path); directory != null; directory = directory.Parent)
+            if ((File.GetAttributes(directory.FullName) & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0)
+                throw new IOException("Linked or offline folder.");
+    }
+
+    public async Task<DiscoveryResults> DiscoverAsync(ScanSettings settings, IReadOnlyList<ProjectResult> previous,
+        IProgress<string> progress, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var roots = settings.Roots.Concat(settings.AllFixed ? fixedDrives() : [])
+            .Select(Normalize).Distinct(Paths).OrderBy(p => p.Length).ToArray();
+        var excluded = settings.Exclusions.Select(Normalize).ToArray();
+        var pins = settings.Pins.Select(Normalize).ToHashSet(Paths);
+        var found = new Dictionary<string, DotNetProject>(Paths);
+        var skipped = new List<string>();
+        var unscanned = new HashSet<string>(excluded, Paths);
+        var pending = new Stack<string>();
+        var visited = new HashSet<string>(Paths);
+        var timer = Stopwatch.StartNew();
+        bool Excluded(string path) => excluded.Any(e => Within(path, e));
+
+        void Skip(string path, string reason)
+        {
+            if (unscanned.Add(path)) skipped.Add($"{path} · {reason}");
+        }
+
+        async Task Read(string file, string boundary)
+        {
+            if (found.ContainsKey(file)) return;
+            try
+            {
+                if (!Manifest(file)) throw new IOException("Unsupported project extension.");
+                found.Add(file, await DotNetProjectReader.ReadAsync(file, token, boundary).ConfigureAwait(false));
+            }
+            catch (Exception error) when (Inaccessible(error)) { Skip(file, error.Message); }
+        }
+
+        progress.Report("Searching selected locations…");
+        foreach (var root in roots)
+        {
+            token.ThrowIfCancellationRequested();
+            if (Excluded(root) || visited.Contains(root)) continue;
+            try { CheckDirectory(root); }
+            catch (Exception error) when (Inaccessible(error)) { Skip(root, error.Message); continue; }
+            pending.Push(root);
+            while (pending.TryPop(out var directory))
+            {
+                token.ThrowIfCancellationRequested();
+                if (!visited.Add(directory)) continue;
+                try
+                {
+                    foreach (var entry in enumerate(new DirectoryInfo(directory)))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (timer.ElapsedMilliseconds >= 150)
+                        {
+                            progress.Report($"Searched {visited.Count:N0} folders · {found.Count:N0} projects");
+                            timer.Restart();
+                        }
+                        if (entry is DirectoryInfo)
+                        {
+                            if (Excluded(entry.FullName)) continue;
+                            if (Ignored.Contains(entry.Name)) { unscanned.Add(entry.FullName); continue; }
+                            if ((entry.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0)
+                                Skip(entry.FullName, "Linked or offline folder");
+                            else pending.Push(entry.FullName);
+                        }
+                        else if (Manifest(entry.Name))
+                        {
+                            if ((entry.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0)
+                                Skip(entry.FullName, "Linked or offline project");
+                            else await Read(entry.FullName, root).ConfigureAwait(false);
+                        }
+                    }
+                }
+                catch (Exception error) when (Inaccessible(error)) { Skip(directory, error.Message); }
+            }
+        }
+
+        foreach (var pin in pins)
+        {
+            token.ThrowIfCancellationRequested();
+            if (found.ContainsKey(pin)) continue;
+            if (Excluded(pin)) { skipped.Add($"{pin} · Pinned project excluded"); continue; }
+            var directory = Path.GetDirectoryName(pin)!;
+            try { CheckDirectory(directory); }
+            catch (Exception error) when (Inaccessible(error)) { Skip(pin, error.Message); continue; }
+            await Read(pin, directory).ConfigureAwait(false);
+        }
+
+        var stale = new List<ProjectResult>();
+        foreach (var result in previous)
+        {
+            token.ThrowIfCancellationRequested();
+            var path = result.Project.ProjectPath;
+            if (found.ContainsKey(path)) continue;
+            // Only drop a missing project when its location was actually searched.
+            if (pins.Contains(path) || !roots.Any(r => Within(path, r)) || HasSkippedAncestor(path, unscanned))
+                stale.Add(result with { Stale = true });
+        }
+        return new(found.Values.ToArray(), stale, skipped);
+    }
+
+    private static bool HasSkippedAncestor(string path, HashSet<string> skipped)
+    {
+        for (string? current = path; current != null; current = Path.GetDirectoryName(current))
+            if (skipped.Contains(current)) return true;
+        return false;
+    }
+}

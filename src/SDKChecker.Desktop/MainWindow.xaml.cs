@@ -1,6 +1,7 @@
 using System.Windows;
 using Microsoft.Win32;
 using SDKChecker.Core;
+using SDKChecker.Infrastructure;
 using SDKChecker.Infrastructure.DotNet;
 using SDKChecker.Infrastructure.Storage;
 
@@ -11,16 +12,23 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        var scan = new DesktopScan(DotNetDiscovery.CreateRegistry(), new DotNetProjectReader(), new SqliteScanStore());
-        var workspace = new WorkspaceViewModel(scan, PickFolder);
+        var store = new SqliteScanStore();
+        var scan = new DesktopScan(DotNetDiscovery.CreateRegistry(), new ProjectDiscovery(), store);
+        var workspace = new WorkspaceViewModel(scan, store, PickFolder, PickProject);
         DataContext = workspace;
         Loaded += async (_, _) => await workspace.RestoreAsync();
         Closed += (_, _) => workspace.Cancel.Execute(null);
     }
 
+    private string? PickProject()
+    {
+        var dialog = new OpenFileDialog { Title = "Pin a project", Filter = ".NET projects|*.csproj;*.fsproj;*.vbproj" };
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }
+
     private string? PickFolder()
     {
-        var dialog = new OpenFolderDialog { Title = "Choose the folder containing your project files" };
+        var dialog = new OpenFolderDialog { Title = "Select a folder or drive" };
         return dialog.ShowDialog(this) == true ? dialog.FolderName : null;
     }
 }

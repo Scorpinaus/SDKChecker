@@ -1,18 +1,34 @@
 namespace SDKChecker.Core;
 
-public interface IProjectFolder
+public sealed record ScanSettings(bool AllFixed, IReadOnlyList<string> Roots,
+    IReadOnlyList<string> Exclusions, IReadOnlyList<string> Pins)
 {
-    IEnumerable<string> Enumerate(string folder, CancellationToken token);
-    Task<DotNetProject> ReadAsync(string path, CancellationToken token);
+    public static ScanSettings InventoryOnly { get; } = new(false, [], [], []);
+    public static ScanSettings ForFolder(string folder) => new(false, [folder], [], []);
+}
+
+public interface IScanSettingsStore
+{
+    Task<ScanSettings?> LoadSettingsAsync(CancellationToken token);
+    Task SaveSettingsAsync(ScanSettings settings, CancellationToken token);
+}
+
+public sealed record DiscoveryResults(IReadOnlyList<DotNetProject> Projects,
+    IReadOnlyList<ProjectResult> Stale, IReadOnlyList<string> Skipped);
+
+public interface IProjectDiscovery
+{
+    Task<DiscoveryResults> DiscoverAsync(ScanSettings settings, IReadOnlyList<ProjectResult> previous,
+        IProgress<string> progress, CancellationToken token);
 }
 
 public interface IDesktopScan
 {
     Task<ScanSnapshot?> RestoreAsync(CancellationToken token);
-    Task<ScanSnapshot> RefreshAsync(string? folder, IProgress<string> progress, CancellationToken token);
+    Task<ScanSnapshot> RefreshAsync(ScanSettings settings, IProgress<string> progress, CancellationToken token);
 }
 
-public sealed class DesktopScan(TechnologyRegistry registry, IProjectFolder projects, IDesktopScanStore store)
+public sealed class DesktopScan(TechnologyRegistry registry, IProjectDiscovery projects, IDesktopScanStore store)
     : IDesktopScan
 {
     private const string EnvironmentId = "windows";
@@ -20,14 +36,14 @@ public sealed class DesktopScan(TechnologyRegistry registry, IProjectFolder proj
 
     public Task<ScanSnapshot?> RestoreAsync(CancellationToken token) => store.LoadLatestDesktopAsync(token);
 
-    public async Task<ScanSnapshot> RefreshAsync(string? folder, IProgress<string> progress, CancellationToken token)
+    public async Task<ScanSnapshot> RefreshAsync(ScanSettings settings, IProgress<string> progress, CancellationToken token)
     {
         if (Interlocked.Exchange(ref scanning, 1) != 0)
             throw new InvalidOperationException("Refresh already running.");
         try
         {
             // Host probing and directory enumeration can block before the first asynchronous read.
-            return await Task.Run(() => ScanAsync(folder, progress, token), token).ConfigureAwait(false);
+            return await Task.Run(() => ScanAsync(settings, progress, token), token).ConfigureAwait(false);
         }
         finally
         {
@@ -35,7 +51,7 @@ public sealed class DesktopScan(TechnologyRegistry registry, IProjectFolder proj
         }
     }
 
-    private async Task<ScanSnapshot> ScanAsync(string? folder, IProgress<string> progress, CancellationToken token)
+    private async Task<ScanSnapshot> ScanAsync(ScanSettings settings, IProgress<string> progress, CancellationToken token)
     {
         var started = DateTimeOffset.UtcNow;
         var observations = new List<InstallationObservation>();
@@ -48,25 +64,23 @@ public sealed class DesktopScan(TechnologyRegistry registry, IProjectFolder proj
             observations.AddRange(await detector.DetectAsync(EnvironmentId, token));
         }
 
+        var previous = await RestoreAsync(token);
+        var found = await projects.DiscoverAsync(settings, previous?.Desktop?.Projects ?? [], progress, token);
+        progress.Report($"Matching {found.Projects.Count} projects…");
         var results = new List<ProjectResult>();
-        if (folder != null)
+        foreach (var project in found.Projects)
         {
-            progress.Report("Looking for project files in the selected folder…");
-            foreach (var path in projects.Enumerate(folder, token))
-            {
-                token.ThrowIfCancellationRequested();
-                progress.Report($"Reading and matching project {results.Count + 1}…");
-                var project = await projects.ReadAsync(path, token);
-                results.Add(new(project, DotNetSdkMatcher.Match(project, EnvironmentId, observations, token)));
-            }
+            token.ThrowIfCancellationRequested();
+            results.Add(new(project, DotNetSdkMatcher.Match(project, EnvironmentId, observations, token)));
         }
-
+        // Retain historical evidence, but never link stale projects to today's inventory.
+        var links = results.Select(r => r.Match.Link).OfType<ProjectLink>().ToArray();
+        results.AddRange(found.Stale);
         token.ThrowIfCancellationRequested();
         progress.Report("Saving results…");
-        var snapshot = new ScanSnapshot("desktop:windows:" + folder, started, DateTimeOffset.UtcNow,
-            observations, results.Select(r => r.Match.Link).OfType<ProjectLink>().ToArray())
+        var snapshot = new ScanSnapshot("desktop:workspace", started, DateTimeOffset.UtcNow, observations, links)
         {
-            Desktop = new(folder, results)
+            Desktop = new(null, results) { Settings = settings, Skipped = found.Skipped }
         };
         if (!await store.SaveAsync(snapshot, ScanStatus.Successful, token))
             throw new InvalidOperationException("The scan could not be saved.");

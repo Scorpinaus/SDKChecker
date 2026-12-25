@@ -5,8 +5,16 @@ namespace SDKChecker.Desktop.Tests;
 
 public class WorkspaceTests
 {
-    private sealed class Fake : IDesktopScan
+    private sealed class Fake : IDesktopScan, IScanSettingsStore
     {
+        public ScanSettings? Settings;
+        public Task<ScanSettings?> LoadSettingsAsync(CancellationToken token) => Task.FromResult(Settings);
+        public Task SaveSettingsAsync(ScanSettings settings, CancellationToken token)
+        {
+            Settings = settings;
+            return Task.CompletedTask;
+        }
+
         public int Calls;
         public bool Fail;
         public TaskCompletionSource<ScanSnapshot> Pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -17,10 +25,10 @@ public class WorkspaceTests
                 { Desktop = new("saved", []) });
         }
 
-        public Task<ScanSnapshot> RefreshAsync(string? folder, IProgress<string> progress, CancellationToken token)
+        public Task<ScanSnapshot> RefreshAsync(ScanSettings settings, IProgress<string> progress, CancellationToken token)
         {
             Calls++;
-            Assert.Equal("chosen", folder);
+            Assert.Contains("chosen", settings.Roots);
             if (Fail) throw new InvalidOperationException("Database busy");
             return Pending.Task.WaitAsync(token);
         }
@@ -30,9 +38,9 @@ public class WorkspaceTests
     public async Task CommandsGuardOverlapAndRetainResultsUntilSuccess()
     {
         var scan = new Fake();
-        var vm = new WorkspaceViewModel(scan, () => "chosen");
+        var vm = new WorkspaceViewModel(scan, scan, () => "chosen", () => "pin.csproj");
         await vm.RestoreAsync();
-        Assert.Equal("saved", vm.Folder);
+        Assert.Equal("saved", Assert.Single(vm.Locations).Path);
         Assert.Equal(0, scan.Calls);
         var cached = vm.Results;
         vm.ChooseFolder.Execute(null);
@@ -58,13 +66,34 @@ public class WorkspaceTests
         Assert.Contains("No SDKs", vm.Results.InstalledHeading);
         Assert.Contains("No .csproj", vm.Results.ProjectsHeading);
         vm.ClearFolder.Execute(null);
-        Assert.Null(vm.Folder);
+        Assert.Empty(vm.Locations);
+    }
+
+    [Fact]
+    public async Task SaveWithoutRefreshRestoresPinsExclusionsAndDriveChoice()
+    {
+        var fake = new Fake();
+        var vm = new WorkspaceViewModel(fake, fake, () => "skip", () => "pin.csproj");
+        Assert.True(vm.AllFixed);
+        vm.Pin.Execute(null);
+        vm.Pin.Execute(null);
+        vm.Exclude.Execute(null);
+        vm.ClearFolder.Execute(null);
+        await vm.SaveAsync();
+        var next = new WorkspaceViewModel(fake, fake, () => null, () => null);
+        await next.RestoreAsync();
+        Assert.False(next.AllFixed);
+        Assert.Equal(2, next.Locations.Count());
+        next.Remove.Execute(next.Locations.Single(l => l.Kind == "Pin"));
+        Assert.Equal("skip", Assert.Single(next.Locations).Path);
+        Assert.Equal(0, fake.Calls);
     }
 
     [Fact]
     public async Task RestoreFailureLeavesRefreshAvailable()
     {
-        var vm = new WorkspaceViewModel(new Fake { Fail = true }, () => null);
+        var fake = new Fake { Fail = true };
+        var vm = new WorkspaceViewModel(fake, fake, () => null, () => null);
         await vm.RestoreAsync();
         Assert.Contains("Unreadable cache", vm.Status);
         Assert.True(vm.Refresh.CanExecute(null));

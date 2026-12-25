@@ -6,7 +6,7 @@ using SDKChecker.Core;
 
 namespace SDKChecker.Infrastructure.Storage;
 
-public sealed class SqliteScanStore : IDesktopScanStore
+public sealed class SqliteScanStore : IDesktopScanStore, IScanSettingsStore
 {
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -15,6 +15,24 @@ public sealed class SqliteScanStore : IDesktopScanStore
 
     public Task<ScanSnapshot?> LoadLatestDesktopAsync(CancellationToken token)
         => Task.Run(() => Load(null, token), token);
+
+    public Task<ScanSettings?> LoadSettingsAsync(CancellationToken token) => Task.Run(() =>
+    {
+        using var db = Open(token);
+        using var command = db.CreateCommand();
+        command.CommandText = "SELECT settings_v1 FROM scan_settings WHERE id = 1";
+        return command.ExecuteScalar() is string json ? JsonSerializer.Deserialize<ScanSettings>(json, Json) : null;
+    }, token);
+
+    public Task SaveSettingsAsync(ScanSettings settings, CancellationToken token) => Task.Run(() =>
+    {
+        using var db = Open(token);
+        using var command = db.CreateCommand();
+        command.CommandText = "INSERT OR REPLACE INTO scan_settings(id, settings_v1) VALUES (1, $settings)";
+        command.Parameters.AddWithValue("$settings", JsonSerializer.Serialize(settings, Json));
+        token.ThrowIfCancellationRequested();
+        command.ExecuteNonQuery();
+    }, token);
 
     private readonly string? path;
 
@@ -72,6 +90,9 @@ public sealed class SqliteScanStore : IDesktopScanStore
             connection.Open();
             using var schema = connection.CreateCommand();
             schema.CommandText = """
+                CREATE TABLE IF NOT EXISTS scan_settings (
+                    id INTEGER PRIMARY KEY CHECK(id = 1), settings_v1 TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS scans (
                     scope TEXT PRIMARY KEY NOT NULL, started TEXT NOT NULL, completed TEXT NOT NULL
                 );
