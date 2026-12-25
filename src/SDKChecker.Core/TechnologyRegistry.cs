@@ -1,0 +1,68 @@
+using System.Collections.Immutable;
+
+namespace SDKChecker.Core;
+
+[Flags]
+public enum TechnologyCapabilities
+{
+    None = 0,
+    InstallationDiscovery = 1,
+    ProjectRecognition = 2
+}
+
+public interface IInstallationDetector
+{
+    Task<IReadOnlyList<InstallationObservation>> DetectAsync(
+        string environmentId, CancellationToken cancellationToken);
+}
+
+public sealed record Technology(
+    string Id,
+    string DisplayName,
+    ImmutableArray<string> Aliases,
+    ImmutableArray<string> DiscoveryHints,
+    ImmutableArray<string> ProjectMarkers,
+    TechnologyCapabilities Capabilities,
+    IInstallationDetector? Detector = null);
+
+public sealed class TechnologyRegistry
+{
+    private readonly Dictionary<string, Technology> byName = new(StringComparer.OrdinalIgnoreCase);
+
+    public IReadOnlyList<Technology> Entries { get; }
+
+    public TechnologyRegistry(IEnumerable<Technology> entries)
+    {
+        Entries = entries.ToImmutableArray();
+        foreach (var entry in Entries)
+        {
+            foreach (var name in entry.Aliases.Prepend(entry.Id))
+            {
+                ArgumentException.ThrowIfNullOrWhiteSpace(name);
+                if (!byName.TryAdd(name, entry))
+                {
+                    throw new ArgumentException($"Duplicate technology ID or alias '{name}'.", nameof(entries));
+                }
+            }
+        }
+    }
+
+    public Technology? Find(string idOrAlias) => byName.GetValueOrDefault(idOrAlias);
+
+    public static TechnologyRegistry BuiltIn { get; } = new([
+        new Technology(
+            Id: "dotnet-sdk",
+            DisplayName: ".NET SDK",
+            Aliases: ["dotnet"],
+            DiscoveryHints: ["dotnet"],
+            ProjectMarkers: ["global.json", "*.csproj", "*.fsproj", "*.vbproj"],
+            Capabilities: TechnologyCapabilities.InstallationDiscovery | TechnologyCapabilities.ProjectRecognition),
+        new Technology(
+            Id: "dotnet-runtime",
+            DisplayName: ".NET Runtime",
+            Aliases: ["dotnet-runtime-core"],
+            DiscoveryHints: ["dotnet"],
+            ProjectMarkers: [],
+            Capabilities: TechnologyCapabilities.InstallationDiscovery)
+    ]);
+}

@@ -24,3 +24,44 @@ Refresh is disabled until scanning is available.
 - [Desktop](src/SDKChecker.Desktop) hosts WPF and connects Core and Infrastructure.
 - [Tests](tests/SDKChecker.Tests) covers Core and Infrastructure with xUnit.
 - [Desktop tests](tests/SDKChecker.Desktop.Tests) exercise WPF navigation and layout without opening a window.
+
+## Register a technology
+
+Suppose Sample SDK projects contain `sample.toml`. Add a data-only entry to
+the [Core registry](src/SDKChecker.Core/TechnologyRegistry.cs). This example
+creates a separate registry so the sample stays out of the built-in catalog.
+
+```csharp
+using SDKChecker.Core;
+
+var sample = new Technology(
+    Id: "sample-sdk",
+    DisplayName: "Sample SDK",
+    Aliases: ["sample"],
+    DiscoveryHints: ["samplec"],
+    ProjectMarkers: ["sample.toml"],
+    Capabilities: TechnologyCapabilities.ProjectRecognition);
+
+var registry = new TechnologyRegistry([.. TechnologyRegistry.BuiltIn.Entries, sample]);
+var id = registry.Find("SAMPLE")!.Id; // "sample-sdk"
+```
+
+For a permanent entry, include the same `new Technology(...)` in `BuiltIn`.
+IDs and aliases share one case-insensitive namespace. Keep the ID stable
+when changing the display name. Hints such as the compiler name `samplec`
+can be shared. Capabilities describe intended uses. Registration alone
+doesn't run a scan or enable UI actions.
+
+For specialized discovery, implement `IInstallationDetector` in Infrastructure
+and supply it through the entry's `Detector` parameter when composing the
+registry. The [registration tests](tests/SDKChecker.Tests/TechnologyRegistryTests.cs)
+show a complete example with a fake detector.
+
+Pass observations to `Inventory.FromObservations`. Resolve technology aliases
+to the registry ID and path aliases to the installation's canonical location
+in the target environment first. For example, a shim at `/bin/sample` and
+its target at `/tools/sample` both use `/tools/sample` as the canonical
+location. Keep the path actually seen in `ObservedLocation`. Core compares
+the environment ID, technology ID and canonical location exactly, preserving
+case-sensitive paths. [Inventory tests](tests/SDKChecker.Tests/InventoryTests.cs)
+show how different sources and observed versions remain available as evidence.
