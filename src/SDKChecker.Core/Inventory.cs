@@ -23,7 +23,11 @@ public sealed record InstallationObservation(
     InstallationId Id,
     string? Version,
     string ObservedLocation,
-    string Source);
+    string Source)
+{
+    public string? Architecture { get; init; }
+    public string? ComponentName { get; init; }
+}
 
 public sealed record Installation(
     InstallationId Id,

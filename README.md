@@ -25,6 +25,31 @@ Refresh is disabled until scanning is available.
 - [Tests](tests/SDKChecker.Tests) covers Core and Infrastructure with xUnit.
 - [Desktop tests](tests/SDKChecker.Desktop.Tests) exercise WPF navigation and layout without opening a window.
 
+## Verify Windows .NET discovery
+
+After the Debug build, run these checks from the repository root with PowerShell 7.6 or later.
+
+```powershell
+dotnet --list-sdks
+dotnet --list-runtimes
+pwsh -File tests/Compare-DotNet.ps1
+```
+
+The script prints the inventory and checks each listing against the corresponding
+host. Expect a match for each command, including an empty SDK list on runtime-only
+hosts. Each installation path includes the version beneath the CLI's bracketed
+directory. A second architecture may add rows beyond the default CLI listing.
+
+Use `SDKChecker.Infrastructure.DotNet.DotNetDiscovery.CreateRegistry()` to get
+the built-in catalog with Windows detectors attached. Call each detector with a
+local environment ID and pass the combined results to `Inventory.FromObservations`.
+The detectors look for machine registrations and standard Program Files hosts.
+They do not execute arbitrary PATH entries. A private PATH-only host can therefore
+produce a mismatch in the comparison script. Discovery reads architecture from
+the host executable and resolves version directories through Windows file handles.
+Missing hosts, failed commands and invalid listings raise exceptions. Discard
+incomplete results on failure or cancellation.
+
 ## Register a technology
 
 Suppose Sample SDK projects contain `sample.toml`. Add a data-only entry to

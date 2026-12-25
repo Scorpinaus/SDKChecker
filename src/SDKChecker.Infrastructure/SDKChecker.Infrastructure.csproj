@@ -3,6 +3,7 @@
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="SDKChecker.Tests" />
     <ProjectReference Include="../SDKChecker.Core/SDKChecker.Core.csproj" />
   </ItemGroup>
 </Project>
