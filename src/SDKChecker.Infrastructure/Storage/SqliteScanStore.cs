@@ -1,0 +1,210 @@
+using System.Globalization;
+using Microsoft.Data.Sqlite;
+using SDKChecker.Core;
+
+namespace SDKChecker.Infrastructure.Storage;
+
+public sealed class SqliteScanStore : IScanStore
+{
+    private readonly string path;
+
+    public SqliteScanStore() : this(LocalPath()) { }
+
+    public SqliteScanStore(string databasePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
+        path = Path.GetFullPath(databasePath);
+    }
+
+    private static string LocalPath()
+    {
+        var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrEmpty(root))
+            throw new DirectoryNotFoundException("Local application data folder unavailable.");
+        return Path.Combine(root, "SDKChecker", "inventory.db");
+    }
+
+    // SQLite calls are synchronous. Keep them off the calling thread.
+    public Task<ScanSnapshot?> LoadAsync(string scope, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(scope);
+        return Task.Run(() => Load(scope, cancellationToken), cancellationToken);
+    }
+
+    public Task<bool> SaveAsync(ScanSnapshot snapshot, ScanStatus status, CancellationToken cancellationToken)
+        => Task.Run(() =>
+        {
+            if (status != ScanStatus.Successful) return false;
+            ArgumentException.ThrowIfNullOrWhiteSpace(snapshot.Scope);
+            if (snapshot.CompletedAt < snapshot.StartedAt)
+                throw new ArgumentException("Scan ended before it started.", nameof(snapshot));
+
+            Save(snapshot, cancellationToken);
+            return true;
+        }, cancellationToken);
+
+    private SqliteConnection Open(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = path, Pooling = false, ForeignKeys = true, DefaultTimeout = 2
+        }.ToString());
+        try
+        {
+            connection.Open();
+            using var schema = connection.CreateCommand();
+            schema.CommandText = """
+                CREATE TABLE IF NOT EXISTS scans (
+                    scope TEXT PRIMARY KEY NOT NULL, started TEXT NOT NULL, completed TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS observations (
+                    ordinal INTEGER PRIMARY KEY,
+                    scope TEXT NOT NULL REFERENCES scans(scope) ON DELETE CASCADE,
+                    environment TEXT NOT NULL, technology TEXT NOT NULL, canonical TEXT NOT NULL,
+                    version TEXT, observed TEXT NOT NULL, source TEXT NOT NULL,
+                    architecture TEXT, component TEXT
+                );
+                CREATE TABLE IF NOT EXISTS project_links (
+                    ordinal INTEGER PRIMARY KEY,
+                    scope TEXT NOT NULL REFERENCES scans(scope) ON DELETE CASCADE,
+                    environment TEXT NOT NULL, technology TEXT NOT NULL, canonical TEXT NOT NULL,
+                    project TEXT NOT NULL, evidence TEXT NOT NULL
+                );
+                """;
+            schema.ExecuteNonQuery();
+            token.ThrowIfCancellationRequested();
+            return connection;
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+    }
+
+    private static SqliteCommand Command(SqliteTransaction transaction, string scope, string sql)
+    {
+        var command = transaction.Connection!.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        command.Parameters.AddWithValue("$scope", scope);
+        return command;
+    }
+
+    private static void Insert(SqliteCommand command, InstallationId id, params (string Name, string? Value)[] fields)
+    {
+        if (command.Parameters.Count == 1) // Only the scope has been bound.
+        {
+            command.Parameters.Add("$environment", SqliteType.Text);
+            command.Parameters.Add("$technology", SqliteType.Text);
+            command.Parameters.Add("$canonical", SqliteType.Text);
+            foreach (var (name, _) in fields)
+                command.Parameters.Add(name, SqliteType.Text);
+        }
+        command.Parameters["$environment"].Value = id.EnvironmentId;
+        command.Parameters["$technology"].Value = id.TechnologyId;
+        command.Parameters["$canonical"].Value = id.CanonicalLocation;
+        foreach (var (name, value) in fields)
+            command.Parameters[name].Value = (object?)value ?? DBNull.Value;
+        command.ExecuteNonQuery();
+    }
+
+    private void Save(ScanSnapshot snapshot, CancellationToken token)
+    {
+        using var db = Open(token);
+        using var transaction = db.BeginTransaction();
+        using var replace = Command(transaction, snapshot.Scope, """
+            DELETE FROM scans WHERE scope = $scope;
+            INSERT INTO scans(scope, started, completed) VALUES ($scope, $started, $completed);
+            """);
+        replace.Parameters.AddWithValue("$started", snapshot.StartedAt.ToString("O", CultureInfo.InvariantCulture));
+        replace.Parameters.AddWithValue("$completed", snapshot.CompletedAt.ToString("O", CultureInfo.InvariantCulture));
+        replace.ExecuteNonQuery();
+
+        using var observation = Command(transaction, snapshot.Scope, """
+            INSERT INTO observations(scope, environment, technology, canonical, version, observed, source, architecture, component)
+            VALUES ($scope, $environment, $technology, $canonical, $version, $observed, $source, $architecture, $component)
+            """);
+        var installations = new HashSet<InstallationId>();
+        foreach (var row in snapshot.Observations)
+        {
+            token.ThrowIfCancellationRequested();
+            installations.Add(row.Id);
+            Insert(observation, row.Id, ("$version", row.Version), ("$observed", row.ObservedLocation),
+                ("$source", row.Source), ("$architecture", row.Architecture), ("$component", row.ComponentName));
+        }
+
+        using var link = Command(transaction, snapshot.Scope, """
+            INSERT INTO project_links(scope, environment, technology, canonical, project, evidence)
+            VALUES ($scope, $environment, $technology, $canonical, $project, $evidence)
+            """);
+        foreach (var row in snapshot.ProjectLinks)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!installations.Contains(row.InstallationId))
+                throw new InvalidDataException("Project link targets an installation outside this snapshot.");
+            Insert(link, row.InstallationId, ("$project", row.ProjectPath), ("$evidence", row.Evidence));
+        }
+
+        // Disposing an uncommitted transaction restores the previous scope, including its children.
+        token.ThrowIfCancellationRequested();
+        transaction.Commit();
+    }
+
+    private static InstallationId Identity(SqliteDataReader reader)
+        => new(reader.GetString(0), reader.GetString(1), reader.GetString(2));
+
+    private static string? Optional(SqliteDataReader reader, int index)
+        => reader.IsDBNull(index) ? null : reader.GetString(index);
+
+    private ScanSnapshot? Load(string scope, CancellationToken token)
+    {
+        using var db = Open(token);
+        using var transaction = db.BeginTransaction(deferred: true);
+        using var scan = Command(transaction, scope, "SELECT started, completed FROM scans WHERE scope = $scope");
+        DateTimeOffset started, completed;
+        using (var reader = scan.ExecuteReader())
+        {
+            token.ThrowIfCancellationRequested();
+            if (!reader.Read()) return null;
+            started = DateTimeOffset.ParseExact(reader.GetString(0), "O", CultureInfo.InvariantCulture);
+            completed = DateTimeOffset.ParseExact(reader.GetString(1), "O", CultureInfo.InvariantCulture);
+        }
+
+        var observations = new List<InstallationObservation>();
+        using var rows = Command(transaction, scope, """
+            SELECT environment, technology, canonical, version, observed, source, architecture, component
+            FROM observations WHERE scope = $scope ORDER BY ordinal
+            """);
+        using (var reader = rows.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                observations.Add(new(Identity(reader), Optional(reader, 3), reader.GetString(4), reader.GetString(5))
+                {
+                    Architecture = Optional(reader, 6),
+                    ComponentName = Optional(reader, 7)
+                });
+            }
+        }
+
+        var links = new List<ProjectLink>();
+        using var projects = Command(transaction, scope, """
+            SELECT environment, technology, canonical, project, evidence
+            FROM project_links WHERE scope = $scope ORDER BY ordinal
+            """);
+        using (var reader = projects.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                links.Add(new(reader.GetString(3), Identity(reader), reader.GetString(4)));
+            }
+        }
+        token.ThrowIfCancellationRequested();
+        return new(scope, started, completed, observations, links);
+    }
+}

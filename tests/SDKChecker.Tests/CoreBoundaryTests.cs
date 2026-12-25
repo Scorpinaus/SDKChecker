@@ -14,6 +14,6 @@ public class CoreBoundaryTests
         Assert.Null(core.GetCustomAttribute<TargetPlatformAttribute>());
         Assert.DoesNotContain(core.GetReferencedAssemblies(), reference =>
             reference.Name is "SDKChecker.Infrastructure" or "SDKChecker.Desktop"
-                or "PresentationFramework" or "PresentationCore" or "WindowsBase");
+                or "Microsoft.Data.Sqlite" or "SQLitePCLRaw.core" or "PresentationFramework" or "PresentationCore" or "WindowsBase");
     }
 }

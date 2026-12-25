@@ -50,6 +50,55 @@ the host executable and resolves version directories through Windows file handle
 Missing hosts, failed commands and invalid listings raise exceptions. Discard
 incomplete results on failure or cancellation.
 
+## Verify SQLite storage
+
+`SqliteScanStore` defaults to `%LOCALAPPDATA%\SDKChecker\inventory.db`.
+Desktop integration is pending. The store keeps the last committed success
+for each exact scope string. Pass `ScanStatus.Successful` only after all work
+in the scope succeeds, including when the result is empty. Other statuses
+return false. Use `LoadAsync` with the same scope and pass the restored
+observations to `Inventory.FromObservations`. A missing scope returns null.
+
+### Required manual check
+
+From the repository root on Windows with a machine-wide .NET SDK, run each
+line in the same PowerShell session. Each invocation starts a new process.
+
+```powershell
+$id = [guid]::NewGuid().ToString()
+dotnet run --file tests/Check-Storage.cs -- save $id
+dotnet run --file tests/Check-Storage.cs -- read $id
+dotnet run --file tests/Check-Storage.cs -- cancel $id
+dotnet run --file tests/Check-Storage.cs -- read $id
+```
+
+1. Save prints a new database path in the temporary folder, both timestamps,
+   the Windows inventory and a synthetic `C:\Example\Demo.csproj` link to the
+   first SDK. The project need not exist.
+2. Read must reproduce those values without running discovery. Compare the
+   versions, canonical and observed paths, architectures, names and sources.
+3. Cancel attempts an empty replacement and requests cancellation inside
+   the transaction. Expect `Replacement cancelled before commit.` followed
+   by the original snapshot. The final read must still match the first output.
+
+### Optional checks
+
+Open the printed database read-only in a SQLite browser. Run these before
+and after another cancel. Expect unchanged rows and an integrity result of `ok`.
+
+```sql
+SELECT * FROM scans;
+SELECT * FROM observations ORDER BY ordinal;
+SELECT * FROM project_links ORDER BY ordinal;
+PRAGMA integrity_check;
+```
+
+To exercise a database error and retry, run
+`dotnet test tests/SDKChecker.Tests --filter FullyQualifiedName~SqliteFailureRollsBackAndAllowsRetry`.
+That test injects a failing SQLite trigger in its own temporary database.
+After inspection, close the browser and remove only the manual fixture with
+`Remove-Item -LiteralPath (Join-Path ([IO.Path]::GetTempPath()) "SDKChecker-$id.db")`.
+
 ## Register a technology
 
 Suppose Sample SDK projects contain `sample.toml`. Add a data-only entry to

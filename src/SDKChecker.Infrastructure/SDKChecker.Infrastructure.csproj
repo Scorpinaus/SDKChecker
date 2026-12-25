@@ -4,6 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="SDKChecker.Tests" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.11" />
     <ProjectReference Include="../SDKChecker.Core/SDKChecker.Core.csproj" />
   </ItemGroup>
 </Project>

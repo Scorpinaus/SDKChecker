@@ -1,0 +1,20 @@
+namespace SDKChecker.Core;
+
+public enum ScanStatus { Partial, Successful, Cancelled, Failed }
+
+public sealed record ProjectLink(string ProjectPath, InstallationId InstallationId, string Evidence);
+
+public sealed record ScanSnapshot(
+    string Scope,
+    DateTimeOffset StartedAt,
+    DateTimeOffset CompletedAt,
+    IReadOnlyList<InstallationObservation> Observations,
+    IReadOnlyList<ProjectLink> ProjectLinks);
+
+public interface IScanStore
+{
+    Task<ScanSnapshot?> LoadAsync(string scope, CancellationToken cancellationToken);
+
+    // Returns false for incomplete scans. Only a committed replacement returns true.
+    Task<bool> SaveAsync(ScanSnapshot snapshot, ScanStatus status, CancellationToken cancellationToken);
+}
