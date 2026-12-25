@@ -15,7 +15,12 @@ dotnet test SDKChecker.slnx --no-build
 
 Run `dotnet run --project src/SDKChecker.Desktop` to open the desktop shell.
 Use Ctrl+Tab and Ctrl+Shift+Tab to cycle through Dashboard, Installed and Projects.
-Refresh is disabled until scanning is available.
+Press F5 to refresh Windows .NET inventory or Esc to cancel. Choose Folder before
+refreshing to include the direct .csproj, .fsproj and .vbproj files and global.json
+in that folder only. Clear returns to inventory-only mode on the next refresh.
+The standalone matching helper below also searches ancestors. The desktop does
+not follow linked manifests, inspect nested folders or run project code.
+See the [desktop verification guide](tests/Desktop.md) for isolated fixtures.
 
 ## Projects
 
@@ -53,11 +58,23 @@ incomplete results on failure or cancellation.
 ## Verify SQLite storage
 
 `SqliteScanStore` defaults to `%LOCALAPPDATA%\SDKChecker\inventory.db`.
-Desktop integration is pending. The store keeps the last committed success
+The store keeps the last committed success
 for each exact scope string. Pass `ScanStatus.Successful` only after all work
 in the scope succeeds, including when the result is empty. Other statuses
 return false. Use `LoadAsync` with the same scope and pass the restored
 observations to `Inventory.FromObservations`. A missing scope returns null.
+
+Desktop scopes use `desktop:windows:` followed by the selected absolute folder
+or an empty suffix for inventory alone. The additive `desktop_results` table
+references the scan with cascading deletion. Its `details_v1` JSON column
+preserves the folder, declarations, match status by name, evidence, candidates
+and inferred link for each project. The existing link table supports reverse
+lookup. One transaction replaces both representations. The highest surviving
+desktop ordinal identifies the last committed desktop scan independently of
+wall-clock changes. Startup reads that scan without invoking detectors or
+opening project files. Older scopes remain readable through LoadAsync.
+Cancellation is cooperative up to the final pre-commit check. A commit already
+underway may finish and will be shown as successful.
 
 ### Required manual check
 

@@ -5,9 +5,32 @@ using SDKChecker.Core;
 
 namespace SDKChecker.Infrastructure.DotNet;
 
-public sealed class DotNetProjectReader : IDotNetProjectReader
+public sealed class DotNetProjectReader : IDotNetProjectReader, IProjectFolder
 {
-    public async Task<DotNetProject> ReadAsync(string projectPath, CancellationToken cancellationToken)
+    public IEnumerable<string> Enumerate(string folder, CancellationToken token)
+    {
+        foreach (var path in Directory.EnumerateFiles(folder))
+        {
+            token.ThrowIfCancellationRequested();
+            if (Path.GetExtension(path).ToLowerInvariant() is ".csproj" or ".fsproj" or ".vbproj")
+                yield return path;
+        }
+    }
+
+    Task<DotNetProject> IProjectFolder.ReadAsync(string path, CancellationToken token)
+        => ReadAsync(path, token, selectedFolderOnly: true);
+
+    public Task<DotNetProject> ReadAsync(string projectPath, CancellationToken cancellationToken)
+        => ReadAsync(projectPath, cancellationToken, selectedFolderOnly: false);
+
+    private static void RejectLink(string path)
+    {
+        if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+            throw new IOException($"Linked manifests are outside the selected scan scope. {path}");
+    }
+
+    private static async Task<DotNetProject> ReadAsync(string projectPath, CancellationToken cancellationToken,
+        bool selectedFolderOnly)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var path = Path.GetFullPath(projectPath);
@@ -15,6 +38,7 @@ public sealed class DotNetProjectReader : IDotNetProjectReader
         string[] frameworks = [];
         try
         {
+            if (selectedFolderOnly) RejectLink(path);
             frameworks = await ReadFrameworksAsync(path, cancellationToken).ConfigureAwait(false);
             for (var directory = Directory.GetParent(path); directory != null; directory = directory.Parent)
             {
@@ -23,10 +47,12 @@ public sealed class DotNetProjectReader : IDotNetProjectReader
                 FileStream stream;
                 try
                 {
+                    if (selectedFolderOnly) RejectLink(global);
                     stream = File.OpenRead(global);
                 }
                 catch (FileNotFoundException)
                 {
+                    if (selectedFolderOnly) break;
                     continue;
                 }
 
@@ -43,6 +69,11 @@ public sealed class DotNetProjectReader : IDotNetProjectReader
                 }
             }
             return new(path, frameworks, null, null);
+        }
+        catch (Exception e) when (selectedFolderOnly && e is IOException or UnauthorizedAccessException)
+        {
+            // An incomplete folder read must not replace the last successful snapshot.
+            throw;
         }
         catch (NotSupportedException e)
         {

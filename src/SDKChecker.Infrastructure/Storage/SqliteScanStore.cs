@@ -1,14 +1,24 @@
 using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 using SDKChecker.Core;
 
 namespace SDKChecker.Infrastructure.Storage;
 
-public sealed class SqliteScanStore : IScanStore
+public sealed class SqliteScanStore : IDesktopScanStore
 {
-    private readonly string path;
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        Converters = { new JsonStringEnumConverter<SdkMatchStatus>() }
+    };
 
-    public SqliteScanStore() : this(LocalPath()) { }
+    public Task<ScanSnapshot?> LoadLatestDesktopAsync(CancellationToken token)
+        => Task.Run(() => Load(null, token), token);
+
+    private readonly string? path;
+
+    public SqliteScanStore() { }
 
     public SqliteScanStore(string databasePath)
     {
@@ -18,6 +28,11 @@ public sealed class SqliteScanStore : IScanStore
 
     private static string LocalPath()
     {
+#if DEBUG
+        // Allow manual first-launch checks without touching the personal inventory.
+        if (Environment.GetEnvironmentVariable("SDKCHECKER_TEST_DB") is { Length: > 0 } testPath)
+            return Path.GetFullPath(testPath);
+#endif
         var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (string.IsNullOrEmpty(root))
             throw new DirectoryNotFoundException("Local application data folder unavailable.");
@@ -46,10 +61,11 @@ public sealed class SqliteScanStore : IScanStore
     private SqliteConnection Open(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var database = path ?? LocalPath();
+        Directory.CreateDirectory(Path.GetDirectoryName(database)!);
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
-            DataSource = path, Pooling = false, ForeignKeys = true, DefaultTimeout = 2
+            DataSource = database, Pooling = false, ForeignKeys = true, DefaultTimeout = 2
         }.ToString());
         try
         {
@@ -71,6 +87,11 @@ public sealed class SqliteScanStore : IScanStore
                     scope TEXT NOT NULL REFERENCES scans(scope) ON DELETE CASCADE,
                     environment TEXT NOT NULL, technology TEXT NOT NULL, canonical TEXT NOT NULL,
                     project TEXT NOT NULL, evidence TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS desktop_results (
+                    ordinal INTEGER PRIMARY KEY,
+                    scope TEXT UNIQUE NOT NULL REFERENCES scans(scope) ON DELETE CASCADE,
+                    details_v1 TEXT NOT NULL
                 );
                 """;
             schema.ExecuteNonQuery();
@@ -148,6 +169,15 @@ public sealed class SqliteScanStore : IScanStore
             Insert(link, row.InstallationId, ("$project", row.ProjectPath), ("$evidence", row.Evidence));
         }
 
+        if (snapshot.Desktop is { } details)
+        {
+            token.ThrowIfCancellationRequested();
+            using var insert = Command(transaction, snapshot.Scope,
+                "INSERT INTO desktop_results(scope, details_v1) VALUES ($scope, $details)");
+            insert.Parameters.AddWithValue("$details", JsonSerializer.Serialize(details, Json));
+            insert.ExecuteNonQuery();
+        }
+
         // Disposing an uncommitted transaction restores the previous scope, including its children.
         token.ThrowIfCancellationRequested();
         transaction.Commit();
@@ -159,10 +189,18 @@ public sealed class SqliteScanStore : IScanStore
     private static string? Optional(SqliteDataReader reader, int index)
         => reader.IsDBNull(index) ? null : reader.GetString(index);
 
-    private ScanSnapshot? Load(string scope, CancellationToken token)
+    private ScanSnapshot? Load(string? scope, CancellationToken token)
     {
         using var db = Open(token);
         using var transaction = db.BeginTransaction(deferred: true);
+        if (scope == null)
+        {
+            using var latest = db.CreateCommand();
+            latest.Transaction = transaction;
+            latest.CommandText = "SELECT scope FROM desktop_results ORDER BY ordinal DESC LIMIT 1";
+            if (latest.ExecuteScalar() is not string last) return null;
+            scope = last;
+        }
         using var scan = Command(transaction, scope, "SELECT started, completed FROM scans WHERE scope = $scope");
         DateTimeOffset started, completed;
         using (var reader = scan.ExecuteReader())
@@ -205,6 +243,10 @@ public sealed class SqliteScanStore : IScanStore
             }
         }
         token.ThrowIfCancellationRequested();
-        return new(scope, started, completed, observations, links);
+        using var details = Command(transaction, scope, "SELECT details_v1 FROM desktop_results WHERE scope = $scope");
+        var desktop = details.ExecuteScalar() is string json
+            ? JsonSerializer.Deserialize<DesktopResults>(json, Json) ?? throw new InvalidDataException("Invalid saved results.")
+            : null;
+        return new(scope, started, completed, observations, links) { Desktop = desktop };
     }
 }

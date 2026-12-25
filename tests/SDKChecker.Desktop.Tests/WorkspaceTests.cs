@@ -1,0 +1,93 @@
+using SDKChecker.Core;
+using Xunit;
+
+namespace SDKChecker.Desktop.Tests;
+
+public class WorkspaceTests
+{
+    private sealed class Fake : IDesktopScan
+    {
+        public int Calls;
+        public bool Fail;
+        public TaskCompletionSource<ScanSnapshot> Pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<ScanSnapshot?> RestoreAsync(CancellationToken token)
+        {
+            if (Fail) throw new InvalidOperationException("Unreadable cache");
+            return Task.FromResult<ScanSnapshot?>(new ScanSnapshot("desktop", default, default, [], [])
+                { Desktop = new("saved", []) });
+        }
+
+        public Task<ScanSnapshot> RefreshAsync(string? folder, IProgress<string> progress, CancellationToken token)
+        {
+            Calls++;
+            Assert.Equal("chosen", folder);
+            if (Fail) throw new InvalidOperationException("Database busy");
+            return Pending.Task.WaitAsync(token);
+        }
+    }
+
+    [Fact]
+    public async Task CommandsGuardOverlapAndRetainResultsUntilSuccess()
+    {
+        var scan = new Fake();
+        var vm = new WorkspaceViewModel(scan, () => "chosen");
+        await vm.RestoreAsync();
+        Assert.Equal("saved", vm.Folder);
+        Assert.Equal(0, scan.Calls);
+        var cached = vm.Results;
+        vm.ChooseFolder.Execute(null);
+        var pending = vm.RefreshAsync();
+        Assert.True(vm.Busy);
+        Assert.False(vm.Refresh.CanExecute(null));
+        Assert.False(vm.ChooseFolder.CanExecute(null));
+        vm.Refresh.Execute(null);
+        Assert.Equal(1, scan.Calls);
+        vm.Cancel.Execute(null);
+        await pending;
+        Assert.Contains("Cancelled", vm.Status);
+        Assert.Same(cached, vm.Results);
+        Assert.False(vm.Busy);
+        scan.Fail = true;
+        await vm.RefreshAsync();
+        Assert.Contains("Database busy", vm.Status);
+        Assert.Same(cached, vm.Results);
+        scan.Fail = false;
+        scan.Pending.SetResult(new("new", default, default, [], []) { Desktop = new("chosen", []) });
+        await vm.RefreshAsync();
+        Assert.NotSame(cached, vm.Results);
+        Assert.Contains("No SDKs", vm.Results.InstalledHeading);
+        Assert.Contains("No .csproj", vm.Results.ProjectsHeading);
+        vm.ClearFolder.Execute(null);
+        Assert.Null(vm.Folder);
+    }
+
+    [Fact]
+    public async Task RestoreFailureLeavesRefreshAvailable()
+    {
+        var vm = new WorkspaceViewModel(new Fake { Fail = true }, () => null);
+        await vm.RestoreAsync();
+        Assert.Contains("Unreadable cache", vm.Status);
+        Assert.True(vm.Refresh.CanExecute(null));
+    }
+
+    [Fact]
+    public void DistinctInstallationsOnlyLinkByIdentityAndShowAllUncertainty()
+    {
+        var id = new InstallationId("windows", "dotnet-sdk", "first");
+        var sdk = new InstallationObservation(id, "10.0.303", "first", "host") { Architecture = "x64" };
+        var link = new ProjectLink("Demo.csproj", id, "Inferred");
+        var projects = Enum.GetValues<SdkMatchStatus>().Select(status => new ProjectResult(
+            new("Demo.csproj", ["net8.0"], "global.json", new("10.0.303", "disable", false)),
+            new(status, "reason", [id], status == SdkMatchStatus.Inferred ? link : null))).ToArray();
+        var view = new ScanView(new("test", default, default,
+            [sdk, sdk with { ObservedLocation = "alias" }, sdk with { Id = new("windows", "dotnet-sdk", "second") }],
+            [link]) { Desktop = new("folder", projects) });
+        Assert.Equal(2, view.Installed.Count);
+        Assert.Contains("alias", view.Installed[0].Details);
+        Assert.Contains("Inferred project", view.Installed[0].Details);
+        Assert.DoesNotContain("Demo.csproj", view.Installed[1].Details);
+        Assert.Equal(5, view.Warnings.Count);
+        Assert.Equal(6, view.Projects.Select(p => p.Title).Distinct().Count());
+        Assert.Contains("Inferred SDK", view.Projects[0].Details);
+    }
+}

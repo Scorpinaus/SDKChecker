@@ -9,7 +9,18 @@ public sealed record ScanSnapshot(
     DateTimeOffset StartedAt,
     DateTimeOffset CompletedAt,
     IReadOnlyList<InstallationObservation> Observations,
-    IReadOnlyList<ProjectLink> ProjectLinks);
+    IReadOnlyList<ProjectLink> ProjectLinks)
+{
+    public DesktopResults? Desktop { get; init; }
+}
+
+public sealed record DesktopResults(string? Folder, IReadOnlyList<ProjectResult> Projects);
+public sealed record ProjectResult(DotNetProject Project, SdkMatch Match);
+
+public interface IDesktopScanStore : IScanStore
+{
+    Task<ScanSnapshot?> LoadLatestDesktopAsync(CancellationToken token);
+}
 
 public interface IScanStore
 {

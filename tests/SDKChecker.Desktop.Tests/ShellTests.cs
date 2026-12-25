@@ -1,8 +1,8 @@
 using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Documents;
 using System.Windows.Input;
+using SDKChecker.Core;
 using Xunit;
 
 namespace SDKChecker.Desktop.Tests;
@@ -20,9 +20,12 @@ public class ShellTests
             {
                 var app = new App();
                 app.InitializeComponent();
-                var uri = new Uri($"/SDKChecker.Desktop;component/{app.StartupUri}", UriKind.Relative);
-                var window = (Window)Application.LoadComponent(uri);
+#pragma warning disable WPF0001 // Inspect the Fluent theme configured in App.xaml.
+                Assert.Equal(ThemeMode.Dark, app.ThemeMode);
+#pragma warning restore WPF0001
+                var window = new MainWindow();
                 CheckLayout(window);
+                CheckPopulatedLayout(window);
                 window.Close();
                 app.Shutdown();
             }
@@ -37,8 +40,38 @@ public class ShellTests
         failure?.Throw();
     }
 
+    private static void CheckPopulatedLayout(Window window)
+    {
+        var path = new string('a', 140);
+        var row = new InstallationObservation(new("windows", "dotnet-sdk", path), "10.0.303", path, "host");
+        var project = new DotNetProject(path + ".csproj", ["net8.0"], null, null);
+        var match = DotNetSdkMatcher.Match(project, "windows", [row], default);
+        var results = new ScanView(new("test", DateTimeOffset.Now, DateTimeOffset.Now, [row], [])
+            { Desktop = new(path, [new(project, match)]) });
+        window.DataContext = new { Results = results, Folder = path, Busy = false, Status = "Showing saved results" };
+        var root = (DockPanel)window.Content;
+        var tabs = root.Children.OfType<TabControl>().Single();
+        for (int i = 0; i < 3; i++)
+        {
+            tabs.SelectedIndex = i;
+            foreach (var size in new[] { new Size(880, 540), new Size(410, 270) })
+            {
+                root.Measure(size);
+                root.Arrange(new Rect(size));
+                root.UpdateLayout();
+                var list = ((DockPanel)tabs.SelectedContent).Children.OfType<ListBox>().Single();
+                Assert.Single(list.Items.Cast<ResultCard>());
+                Assert.True(list.ActualHeight > 0, $"No room for list in tab {i} at {size}");
+                Assert.InRange(list.ActualWidth, 1, size.Width);
+                Assert.Equal(ScrollBarVisibility.Disabled, ScrollViewer.GetHorizontalScrollBarVisibility(list));
+            }
+        }
+    }
+
     private static void CheckLayout(Window window)
     {
+        Assert.IsType<WorkspaceViewModel>(window.DataContext);
+        Assert.Equal(new[] { Key.F5, Key.Escape }, window.InputBindings.Cast<KeyBinding>().Select(k => k.Key));
         var root = Assert.IsType<DockPanel>(window.Content);
         var tabs = Assert.Single(root.Children.OfType<TabControl>());
         var items = tabs.Items.Cast<TabItem>().ToArray();
@@ -60,9 +93,9 @@ public class ShellTests
                 Assert.Same(views[index], tabs.SelectedContent);
                 Assert.True(items[index].Focusable);
                 Assert.NotNull(items[index].FocusVisualStyle);
-                var view = Assert.IsType<ContentControl>(tabs.SelectedContent);
-                var message = Assert.IsType<TextBlock>(view.Content);
-                Assert.Contains("Refresh", new TextRange(message.ContentStart, message.ContentEnd).Text);
+                var view = Assert.IsType<DockPanel>(tabs.SelectedContent);
+                var message = Assert.IsType<TextBlock>(view.Children[0]);
+                Assert.Contains("Refresh", message.Text);
                 Assert.Equal(TextWrapping.Wrap, message.TextWrapping);
                 Assert.InRange(message.ActualWidth, 1, size.Width);
                 Assert.True(message.ActualHeight > 0);

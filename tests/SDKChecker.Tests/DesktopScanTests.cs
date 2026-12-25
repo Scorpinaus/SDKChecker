@@ -1,0 +1,157 @@
+using Microsoft.Data.Sqlite;
+using SDKChecker.Core;
+using SDKChecker.Infrastructure.DotNet;
+using SDKChecker.Infrastructure.Storage;
+using Xunit;
+
+namespace SDKChecker.Tests;
+
+public sealed class DesktopScanTests : IDisposable, IProgress<string>
+{
+    private readonly DirectoryInfo root = Directory.CreateTempSubdirectory();
+    private readonly List<string> stages = [];
+    private readonly Detector detector = new();
+    private string Database => Path.Combine(root.FullName, "test.db");
+    private string Folder => root.CreateSubdirectory("selected").FullName;
+    private const string Pin = """{"sdk":{"version":"10.0.303","rollForward":"disable"}}""";
+
+    public void Dispose() => root.Delete(true);
+    void IProgress<string>.Report(string value) => stages.Add(value);
+
+    private sealed class Detector : IInstallationDetector
+    {
+        public int Calls;
+        public bool Duplicate;
+        public bool Fail;
+        public TaskCompletionSource? Entered;
+        public async Task<IReadOnlyList<InstallationObservation>> DetectAsync(string environmentId, CancellationToken token)
+        {
+            Calls++;
+            if (Entered != null)
+            {
+                Entered.TrySetResult();
+                await Task.Delay(Timeout.Infinite, token);
+            }
+            if (Fail) throw new IOException("Unavailable host");
+            var row = new InstallationObservation(new(environmentId, "dotnet-sdk", "sdk"), "10.0.303", "sdk", "host");
+            return Duplicate ? [row, row with { Id = new(environmentId, "dotnet-sdk", "second") }] : [row];
+        }
+    }
+
+    private DesktopScan Open() => new(new TechnologyRegistry(TechnologyRegistry.BuiltIn.Entries.Select(t =>
+        t with { Detector = t.Id == "dotnet-sdk" ? detector : new EmptyDetector() })),
+        new DotNetProjectReader(), new SqliteScanStore(Database));
+
+    private sealed class EmptyDetector : IInstallationDetector
+    {
+        public Task<IReadOnlyList<InstallationObservation>> DetectAsync(string environmentId, CancellationToken token)
+            => Task.FromResult<IReadOnlyList<InstallationObservation>>([]);
+    }
+
+    private void Fixture()
+    {
+        File.WriteAllText(Path.Combine(Folder, "Demo.csproj"),
+            "<Project><PropertyGroup><TargetFrameworks>net8.0;net10.0</TargetFrameworks></PropertyGroup></Project>");
+        File.WriteAllText(Path.Combine(Folder, "global.json"), Pin);
+    }
+
+    [Fact]
+    public async Task ReopenRestoresLinksErrorsAndFrameworksWithoutDiscoveryOrFiles()
+    {
+        Fixture();
+        File.WriteAllText(Path.Combine(Folder, "Broken.fsproj"), "<");
+        Assert.Null(await Open().RestoreAsync(default));
+        var saved = await Open().RefreshAsync(Folder, this, default);
+        Assert.Equal(6, stages.Count);
+        Assert.Contains("Saving", stages.Last());
+        Directory.Delete(Folder, true);
+        detector.Fail = true;
+        var loaded = (await Open().RestoreAsync(default))!;
+        Assert.Equal(1, detector.Calls);
+        Assert.Equal(saved.CompletedAt, loaded.CompletedAt);
+        var projects = loaded.Desktop!.Projects;
+        Assert.Equal(2, projects.Count);
+        var match = projects.Single(p => p.Match.Status == SdkMatchStatus.Inferred);
+        Assert.Equal(["net8.0", "net10.0"], match.Project.TargetFrameworks.ToArray());
+        Assert.Equal("disable", match.Project.Sdk!.RollForward);
+        Assert.Equal(Assert.Single(saved.ProjectLinks), match.Match.Link);
+        Assert.Equal(match.Match.Link, Assert.Single(loaded.ProjectLinks));
+        Assert.Contains(projects, p => p.Match.Status == SdkMatchStatus.InvalidManifest && p.Match.Link == null);
+    }
+
+    [Fact]
+    public async Task ScopeExcludesParentsAndDescendantsAndPreservesOtherFolders()
+    {
+        Fixture();
+        File.Move(Path.Combine(Folder, "global.json"), Path.Combine(root.FullName, "global.json"));
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(Folder, "nested")).FullName, "A.vbproj"), "<Project/>");
+        var first = await Open().RefreshAsync(Folder, this, default);
+        Assert.Equal(SdkMatchStatus.MissingPin, Assert.Single(first.Desktop!.Projects).Match.Status);
+        await Open().RefreshAsync(null, this, default);
+        Assert.Null((await Open().RestoreAsync(default))!.Desktop!.Folder);
+        Assert.Equal(Folder, (await new SqliteScanStore(Database).LoadAsync(first.Scope, default))!.Desktop!.Folder);
+    }
+
+    [Fact]
+    public async Task AmbiguityRestoresBothCanonicalCandidatesWithoutLink()
+    {
+        Fixture();
+        detector.Duplicate = true;
+        await Open().RefreshAsync(Folder, this, default);
+        var restored = (await Open().RestoreAsync(default))!;
+        var match = Assert.Single(restored.Desktop!.Projects).Match;
+        Assert.Equal(SdkMatchStatus.Ambiguous, match.Status);
+        Assert.Equal(restored.Observations.Select(o => o.Id), match.Candidates);
+        Assert.Empty(restored.ProjectLinks);
+    }
+
+    [Fact]
+    public async Task OverlapCancellationAndFailureKeepLastCommit()
+    {
+        Fixture();
+        var scan = Open();
+        var original = await scan.RefreshAsync(Folder, this, default);
+        detector.Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancel = new CancellationTokenSource();
+        var pending = scan.RefreshAsync(null, this, cancel.Token);
+        await detector.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => scan.RefreshAsync(null, this, default));
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        detector.Entered = null;
+        detector.Fail = true;
+        await Assert.ThrowsAsync<IOException>(() => scan.RefreshAsync(null, this, default));
+        detector.Fail = false;
+        await Assert.ThrowsAsync<DirectoryNotFoundException>(() =>
+            scan.RefreshAsync(Path.Combine(Folder, "absent"), this, default));
+        Assert.Equal(original.CompletedAt, (await Open().RestoreAsync(default))!.CompletedAt);
+    }
+
+    private void Execute(string sql)
+    {
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database, Pooling = false }.ToString());
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
+
+    [Fact]
+    public async Task UpgradePreservesLegacyRowsAndDetailsInsertFailureRollsBack()
+    {
+        var store = new SqliteScanStore(Database);
+        var now = DateTimeOffset.UtcNow;
+        await store.SaveAsync(new("legacy", now, now, [], []), ScanStatus.Successful, default);
+        Execute("DROP TABLE desktop_results");
+        Assert.Null(await Open().RestoreAsync(default));
+        Assert.Equal(now, (await store.LoadAsync("legacy", default))!.CompletedAt);
+        Fixture();
+        var original = await Open().RefreshAsync(Folder, this, default);
+        Execute("CREATE TRIGGER test BEFORE INSERT ON desktop_results BEGIN SELECT RAISE(ABORT,'fail'); END;");
+        File.Delete(Path.Combine(Folder, "global.json"));
+        await Assert.ThrowsAsync<SqliteException>(() => Open().RefreshAsync(Folder, this, default));
+        var restored = (await Open().RestoreAsync(default))!;
+        Assert.Equal(original.CompletedAt, restored.CompletedAt);
+        Assert.Equal(Assert.Single(original.ProjectLinks), Assert.Single(restored.Desktop!.Projects).Match.Link);
+    }
+}
