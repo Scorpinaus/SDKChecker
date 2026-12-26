@@ -5,6 +5,7 @@ public sealed record ScanSettings(bool AllFixed, IReadOnlyList<string> Roots,
 {
     public bool OnlineChecks { get; init; }
     public string PublicPackages { get; init; } = "";
+    public string? MavenToolchainsPath { get; init; }
     public static ScanSettings InventoryOnly { get; } = new(false, [], [], []);
     public static ScanSettings ForFolder(string folder) => new(false, [folder], [], []);
 }
@@ -19,6 +20,7 @@ public sealed record DiscoveryResults(IReadOnlyList<ProjectManifest> Projects,
     IReadOnlyList<ProjectResult> Stale, IReadOnlyList<string> Skipped)
 {
     public IReadOnlyList<InstallationObservation> LocalInstallations { get; init; } = [];
+    public IReadOnlyList<MavenToolchain> MavenToolchains { get; init; } = [];
 }
 
 public interface IProjectDiscovery
@@ -79,15 +81,21 @@ public sealed class DesktopScan(TechnologyRegistry registry, IProjectDiscovery p
         foreach (var project in found.Projects)
         {
             token.ThrowIfCancellationRequested();
-            results.Add(new(project, project switch
+            results.Add(new ProjectResult(project, project switch
             {
+                { Maven: not null } => MavenMatcher.Match(project, EnvironmentId, observations, token),
+                { Java: not null } => JavaMatcher.Match(project, EnvironmentId, observations, token),
                 { Python: { } python } => python.Match(project.ProjectPath),
                 { Node: not null } => NodeMatcher.Match(project, EnvironmentId, observations, token),
                 _ => DotNetSdkMatcher.Match(project, EnvironmentId, observations, token)
-            }));
+            })
+            {
+                MavenJdkMatch = project.Maven == null ? null :
+                    MavenMatcher.MatchJdk(project, EnvironmentId, observations, found.MavenToolchains, token)
+            });
         }
         // Retain historical evidence, but never link stale projects to today's inventory.
-        var links = results.Select(r => r.Match.Link).OfType<ProjectLink>().ToArray();
+        var links = results.SelectMany(r => r.Matches()).Select(m => m.Link).OfType<ProjectLink>().ToArray();
         results.AddRange(found.Stale);
         token.ThrowIfCancellationRequested();
         if (settings.OnlineChecks) progress.Report("Checking stable releases…");

@@ -141,6 +141,10 @@ public sealed class SqliteScanStore : IDesktopScanStore, IScanSettingsStore, IUp
                     environment TEXT NOT NULL, technology TEXT NOT NULL, canonical TEXT NOT NULL,
                     project TEXT NOT NULL, evidence TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS java_observations (
+                    ordinal INTEGER PRIMARY KEY REFERENCES observations(ordinal) ON DELETE CASCADE,
+                    jdk INTEGER NOT NULL, vendor TEXT, jvm TEXT
+                );
                 CREATE TABLE IF NOT EXISTS desktop_results (
                     ordinal INTEGER PRIMARY KEY,
                     scope TEXT UNIQUE NOT NULL REFERENCES scans(scope) ON DELETE CASCADE,
@@ -202,12 +206,25 @@ public sealed class SqliteScanStore : IDesktopScanStore, IScanSettingsStore, IUp
             VALUES ($scope, $environment, $technology, $canonical, $version, $observed, $source, $architecture, $component)
             """);
         var installations = new HashSet<InstallationId>();
+        using var java = db.CreateCommand();
+        java.Transaction = transaction;
+        java.CommandText = "INSERT INTO java_observations(ordinal, jdk, vendor, jvm) VALUES (last_insert_rowid(), $jdk, $vendor, $jvm)";
+        java.Parameters.Add("$jdk", SqliteType.Integer);
+        java.Parameters.Add("$vendor", SqliteType.Text);
+        java.Parameters.Add("$jvm", SqliteType.Text);
         foreach (var row in snapshot.Observations)
         {
             token.ThrowIfCancellationRequested();
             installations.Add(row.Id);
             Insert(observation, row.Id, ("$version", row.Version), ("$observed", row.ObservedLocation),
                 ("$source", row.Source), ("$architecture", row.Architecture), ("$component", row.ComponentName));
+            if (row.Java is { } metadata)
+            {
+                java.Parameters["$jdk"].Value = metadata.IsJdk;
+                java.Parameters["$vendor"].Value = (object?)metadata.Vendor ?? DBNull.Value;
+                java.Parameters["$jvm"].Value = (object?)metadata.Jvm ?? DBNull.Value;
+                java.ExecuteNonQuery();
+            }
         }
 
         using var link = Command(transaction, snapshot.Scope, """
@@ -266,8 +283,10 @@ public sealed class SqliteScanStore : IDesktopScanStore, IScanSettingsStore, IUp
 
         var observations = new List<InstallationObservation>();
         using var rows = Command(transaction, scope, """
-            SELECT environment, technology, canonical, version, observed, source, architecture, component
-            FROM observations WHERE scope = $scope ORDER BY ordinal
+            SELECT environment, technology, canonical, version, observed, source, architecture, component,
+                java.jdk, java.vendor, java.jvm
+            FROM observations LEFT JOIN java_observations AS java ON java.ordinal = observations.ordinal
+            WHERE scope = $scope ORDER BY observations.ordinal
             """);
         using (var reader = rows.ExecuteReader())
         {
@@ -277,7 +296,8 @@ public sealed class SqliteScanStore : IDesktopScanStore, IScanSettingsStore, IUp
                 observations.Add(new(Identity(reader), Optional(reader, 3), reader.GetString(4), reader.GetString(5))
                 {
                     Architecture = Optional(reader, 6),
-                    ComponentName = Optional(reader, 7)
+                    ComponentName = Optional(reader, 7),
+                    Java = reader.IsDBNull(8) ? null : new(reader.GetBoolean(8), Optional(reader, 9), Optional(reader, 10))
                 });
             }
         }

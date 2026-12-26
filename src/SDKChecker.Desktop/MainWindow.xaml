@@ -145,6 +145,9 @@
                             <Button Content="Pin project…" Command="{Binding Pin}" Margin="0,0,6,6"/>
                             <Button Content="Save settings" Command="{Binding Save}" Margin="0,0,6,6"/>
                         </WrapPanel>
+                        <TextBlock Text="Approved local Maven toolchains.xml (optional)" Margin="0,6"/>
+                        <TextBox AutomationProperties.Name="Approved local Maven toolchains.xml"
+                                 Text="{Binding MavenToolchainsPath, UpdateSourceTrigger=PropertyChanged}" MaxLength="1024"/>
                         <TextBlock Text="Version checks" Style="{StaticResource Heading}"/>
                         <CheckBox Content="Check stable releases online on Refresh" IsChecked="{Binding OnlineChecks}"/>
                         <TextBlock TextWrapping="Wrap" Margin="0,6" Text="Contacts official tool feeds and registries for approved public packages only. Enter comma-separated IDs such as nuget:xunit, npm:react, pypi:flask. Never include private names."/>

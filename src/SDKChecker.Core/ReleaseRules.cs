@@ -34,6 +34,8 @@ public static class ReleaseRules
     public static VersionVerdict Compare(string source, string? installed, string? declaration,
         IEnumerable<string> releases, Func<string, bool?>? constraint = null)
     {
+        if (source == JavaReleaseChannel.Source) return JavaReleaseChannel.Compare(installed, releases, constraint);
+        if (source == MavenVersion.ReleaseSource) return MavenVersion.Compare(installed, releases, constraint);
         var stable = releases.Select(v => (Text: v, Number: Stable(source, v)))
             .Where(v => v.Number != null).OrderByDescending(v => v.Number).ToArray();
         var latest = stable.FirstOrDefault().Text;

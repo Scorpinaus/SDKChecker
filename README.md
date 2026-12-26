@@ -2,6 +2,8 @@
 
 Personal Windows utility for tracking development tools, project dependencies and available updates.
 
+See the [Windows capability matrix](CAPABILITIES.md) for current support, planned providers and update limits.
+
 ## Build and test
 
 Use Windows with the .NET 10 SDK and access to NuGet.org for the first restore.

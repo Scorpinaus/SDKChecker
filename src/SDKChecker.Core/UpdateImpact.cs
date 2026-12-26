@@ -9,13 +9,12 @@ public static class UpdateImpact
 
     public static ILookup<InstallationId, ProjectUse> Reverse(IEnumerable<ProjectResult> projects)
     {
-        return projects.Where(p => !p.Stale).SelectMany(p =>
+        return projects.Where(p => !p.Stale).SelectMany(p => p.Matches().SelectMany(match =>
         {
-            var match = p.Match;
             var use = new ProjectUse(p.Project.ProjectPath, Confidence(match), match.Evidence);
             var ids = match.Link is { } link ? [link.InstallationId] : match.Candidates;
             return ids.Distinct().Select(id => (id, use));
-        }).ToLookup(pair => pair.id, pair => pair.use);
+        })).ToLookup(pair => pair.id, pair => pair.use);
     }
 
     // The WI-012 verdict also considers the current version. Evaluate the proposal independently.

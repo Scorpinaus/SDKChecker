@@ -67,11 +67,27 @@ public class ShellTests
         var row = new InstallationObservation(new("windows", "dotnet-sdk", path), "10.0.303", path, "host");
         var project = new DotNetProject(path + ".csproj", ["net8.0"], null, null);
         var match = DotNetSdkMatcher.Match(project, "windows", [row], default);
-        var results = new ScanView(new("test", DateTimeOffset.Now, DateTimeOffset.Now, [row], [])
-            { Desktop = new(path, [new(project, match)])
+        var java = new InstallationObservation(new("windows", "java", path + "jdk"), "21.0.2+13", path + "jdk", "JAVA_HOME")
+            { Java = new(true, "Eclipse Temurin", "hotspot"), ComponentName = "Java JDK", Architecture = "x64" };
+        var module = new ProjectManifest(path + "pom.xml", [], null, null)
+            { Java = new(true, [], [new("demo", path + "module-info.java", [new("java.sql", true, true)])], [], []) };
+        var javaMatch = JavaMatcher.Match(module, "windows", [java], default);
+        var maven = new InstallationObservation(new("windows", "maven", path + "maven"), "3.9.6", path + "mvn.cmd", MavenVersion.FirstPath)
+            { ComponentName = "Apache Maven" };
+        var pom = new ProjectManifest(path + "maven-pom.xml", [], null, null)
+            { Maven = new("3.9.6", null, ["[3.9,4)"], false, false, [], [], [new("test", "dependency", null, "test", false)], [], [], []) };
+        var mavenMatch = MavenMatcher.Match(pom, "windows", [maven], default);
+        var results = new ScanView(new("test", DateTimeOffset.Now, DateTimeOffset.Now, [row, java, maven], [])
+            { Desktop = new(path, [new(project, match), new(module, javaMatch), new(pom, mavenMatch)])
                 {
                     Releases = new([], [new(new("dotnet-sdk", "dotnet-sdk"), path, row.Version, null,
-                        new(VersionStatus.Outdated, "11.0.100", "11.0.100"), "Offline · cached", DateTimeOffset.Now)])
+                        new(VersionStatus.Outdated, "11.0.100", "11.0.100"), "Offline · cached", DateTimeOffset.Now),
+                        new(new("adoptium", "temurin-21-x64-hotspot-jdk"), path, java.Version, null,
+                            new(VersionStatus.Outdated, "21.0.3+9", null), "Disabled · cached", DateTimeOffset.Now)
+                            { Target = java.Id, Impact = "Unknown · no project constraint available" },
+                        new(MavenVersion.Stable3, maven.ObservedLocation, maven.Version, pom.Maven.VersionRule,
+                            new(VersionStatus.Incompatible, "3.10.3", null), "Disabled · cached", DateTimeOffset.Now)
+                            { Target = maven.Id, ProjectPath = pom.ProjectPath, Impact = "Incompatible · wrapper 3.9.6 excludes 3.10.3" }])
                 } });
         window.DataContext = new { Results = results, Folder = path, Busy = false, Status = "Showing saved results" };
         var root = (DockPanel)window.Content;
@@ -85,7 +101,7 @@ public class ShellTests
                 root.Arrange(new Rect(size));
                 root.UpdateLayout();
                 var list = ((DockPanel)tabs.SelectedContent).Children.OfType<ListBox>().Single();
-                Assert.Single(list.Items.Cast<ResultCard>());
+                Assert.Equal(3, list.Items.Count);
                 Assert.True(list.ActualHeight > 0, $"No room for list in tab {i} at {size}");
                 Assert.InRange(list.ActualWidth, 1, size.Width);
                 Assert.Equal(ScrollBarVisibility.Disabled, ScrollViewer.GetHorizontalScrollBarVisibility(list));
@@ -122,6 +138,10 @@ public class ShellTests
                 {
                     var scroll = Assert.IsType<ScrollViewer>(tabs.SelectedContent);
                     Assert.True(scroll.ViewportHeight > 0);
+                    var settings = Assert.IsType<StackPanel>(scroll.Content);
+                    var toolchains = Assert.Single(settings.Children.OfType<TextBox>(), t =>
+                        System.Windows.Automation.AutomationProperties.GetName(t) == "Approved local Maven toolchains.xml");
+                    Assert.True(toolchains.Focusable);
                     continue;
                 }
                 var view = Assert.IsType<DockPanel>(tabs.SelectedContent);

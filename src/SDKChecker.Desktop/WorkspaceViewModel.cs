@@ -28,6 +28,11 @@ public sealed partial class WorkspaceViewModel : INotifyPropertyChanged
         get => settings.PublicPackages;
         set { if (!Busy && value != PublicPackages) Select(settings with { PublicPackages = value }); }
     }
+    public string MavenToolchainsPath
+    {
+        get => settings.MavenToolchainsPath ?? "";
+        set { if (CanEdit && value != MavenToolchainsPath) Select(settings with { MavenToolchainsPath = value }); }
+    }
     public bool AllFixed
     {
         get => settings.AllFixed;
@@ -107,6 +112,7 @@ public sealed partial class WorkspaceViewModel : INotifyPropertyChanged
         Changed(nameof(AllFixed));
         Changed(nameof(OnlineChecks));
         Changed(nameof(PublicPackages));
+        Changed(nameof(MavenToolchainsPath));
         Changed(nameof(Locations));
         Changed(nameof(Scope));
     }

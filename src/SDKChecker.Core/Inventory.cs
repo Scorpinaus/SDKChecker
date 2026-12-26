@@ -27,6 +27,7 @@ public sealed record InstallationObservation(
 {
     public string? Architecture { get; init; }
     public string? ComponentName { get; init; }
+    public JavaInstallation? Java { get; init; }
 }
 
 public sealed record Installation(

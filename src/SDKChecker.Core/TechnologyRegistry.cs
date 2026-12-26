@@ -54,6 +54,20 @@ public sealed class TechnologyRegistry
 
     public static TechnologyRegistry BuiltIn { get; } = new([
         new Technology(
+            Id: MavenVersion.TechnologyId,
+            DisplayName: "Maven",
+            Aliases: ["mvn", "mvn.cmd", "apache-maven"],
+            DiscoveryHints: ["MAVEN_HOME", "M2_HOME", "PATH", ".m2/wrapper/dists"],
+            ProjectMarkers: ["pom.xml", ".mvn/wrapper/maven-wrapper.properties", ".sdkmanrc"],
+            Capabilities: TechnologyCapabilities.InstallationDiscovery | TechnologyCapabilities.ProjectRecognition),
+        new Technology(
+            Id: "java",
+            DisplayName: "Java",
+            Aliases: ["jdk", "jre"],
+            DiscoveryHints: ["JAVA_HOME", "PATH", "Java", "Eclipse Adoptium", "javapath"],
+            ProjectMarkers: ["module-info.java", "src/main/java", ".sdkmanrc", "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"],
+            Capabilities: TechnologyCapabilities.InstallationDiscovery | TechnologyCapabilities.ProjectRecognition),
+        new Technology(
             Id: "python",
             DisplayName: "Python",
             Aliases: ["python3", "cpython"],

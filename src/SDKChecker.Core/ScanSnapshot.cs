@@ -23,6 +23,9 @@ public sealed record DesktopResults(string? Folder, IReadOnlyList<ProjectResult>
 public sealed record ProjectResult(ProjectManifest Project, SdkMatch Match)
 {
     public bool Stale { get; init; }
+    public SdkMatch? MavenJdkMatch { get; init; }
+
+    internal IEnumerable<SdkMatch> Matches() => MavenJdkMatch == null ? [Match] : [Match, MavenJdkMatch];
 }
 
 public interface IDesktopScanStore : IScanStore

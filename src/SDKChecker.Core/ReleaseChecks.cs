@@ -30,11 +30,11 @@ public sealed class ReleaseChecks(IReleaseSource source)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         async Task Add(ReleaseKey key, string location, string? installed, string? rule, bool permitted,
-            InstallationId? target, string? projectPath, Func<string, bool?>? constraint = null)
+            InstallationId? target, string? projectPath, Func<string, bool?>? constraint = null, string? unsupported = null)
         {
             token.ThrowIfCancellationRequested();
             cache.TryGetValue(key, out var entry);
-            var origin = permitted ? "Disabled" : "Private or unapproved";
+            var origin = permitted ? "Disabled" : unsupported ?? "Private or unapproved";
             if (!permitted) entry = null;
             else if (settings.OnlineChecks && !origins.TryGetValue(key, out origin))
             {
@@ -65,18 +65,42 @@ public sealed class ReleaseChecks(IReleaseSource source)
             });
         }
 
-        var links = projects.Where(p => !p.Stale && p.Match.Link != null)
-            .ToLookup(p => p.Match.Link!.InstallationId, p => p.Project);
+        var links = projects.Where(p => !p.Stale).SelectMany(p => p.Matches()
+                .Where(m => m.Link != null).Select(m => (Link: m.Link!, p.Project)))
+            .ToLookup(p => p.Link.InstallationId, p => p.Project);
         foreach (var item in Inventory.FromObservations(observations))
         {
             var id = item.Id.TechnologyId;
-            if (id is not ("dotnet-sdk" or "dotnet-runtime" or "nodejs" or "python")) continue;
+            if (id is not ("dotnet-sdk" or "dotnet-runtime" or "nodejs" or "python" or "java" or MavenVersion.TechnologyId)) continue;
             var versions = item.Evidence.Select(e => e.Version).Distinct().ToArray();
             var location = item.Id.CanonicalLocation;
             var name = id == "dotnet-runtime" ? item.Evidence[0].ComponentName ?? id : id;
             var current = versions.Length == 1 ? versions[0] : null;
             var linked = links[item.Id].ToArray();
-            if (id == "nodejs" && linked.Length > 0)
+            if (id == MavenVersion.TechnologyId)
+            {
+                var supported = MavenVersion.Stable(current)?.Major == 3;
+                var key = supported ? MavenVersion.Stable3 : new(MavenVersion.ReleaseSource, "unsupported");
+                foreach (var project in linked.Cast<ProjectManifest?>().DefaultIfEmpty())
+                {
+                    var maven = project?.Maven;
+                    await Add(key, location, current, maven?.VersionRule, supported, item.Id, project?.ProjectPath,
+                        maven == null ? null : maven.Allows, "Unsupported Maven release channel");
+                }
+            }
+            else if (id == "java")
+            {
+                var channel = JavaReleaseChannel.From(item);
+                var key = channel?.Key ?? new(JavaReleaseChannel.Source, "unsupported");
+                var vendor = item.Evidence.Select(e => e.Java?.Vendor).Distinct().ToArray() is [var observed] ? observed : null;
+                foreach (var project in linked.Cast<ProjectManifest?>().DefaultIfEmpty())
+                {
+                    var pin = project?.Maven?.JdkRequests.Count > 0 ? null : project?.Java?.SupportedPin;
+                    await Add(key, location, current, pin?.Literal, channel != null, item.Id, project?.ProjectPath,
+                        pin == null ? null : v => pin.Allows(v, vendor), unsupported: "Unsupported Java release channel");
+                }
+            }
+            else if (id == "nodejs" && linked.Length > 0)
             {
                 foreach (var project in linked)
                 {
@@ -116,6 +140,18 @@ public sealed class ReleaseChecks(IReleaseSource source)
         foreach (var result in projects.Where(p => !p.Stale))
         {
             var project = result.Project;
+            if (project.Maven is { } maven)
+            {
+                if (result.Match.Link == null && (maven.WrapperVersion ?? maven.SdkmanVersion) is { } pin)
+                {
+                    var supported = MavenVersion.Stable(pin)?.Major == 3;
+                    await Add(supported ? MavenVersion.Stable3 : new(MavenVersion.ReleaseSource, "unsupported"),
+                        project.ProjectPath, null, maven.VersionRule, supported, null, project.ProjectPath, maven.Allows,
+                        "Unsupported Maven release channel");
+                }
+                continue;
+            }
+            if (project.Java != null) continue;
             var ecosystem = project.Node != null ? "npm" : project.Python != null ? "pypi" : "nuget";
             foreach (var package in project.Dependencies?.Packages ?? [])
             {

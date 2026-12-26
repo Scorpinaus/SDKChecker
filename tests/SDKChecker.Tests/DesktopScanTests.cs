@@ -151,12 +151,13 @@ public sealed class DesktopScanTests : IDisposable, IProgress<string>
     {
         Fixture();
         var original = await Open().RefreshAsync(ScanSettings.ForFolder(Folder), this, default);
-        Execute("UPDATE desktop_results SET details_v1 = json_remove(details_v1, '$.Projects[0].Project.Node')");
+        Execute("UPDATE desktop_results SET details_v1 = json_remove(details_v1, '$.Projects[0].Project.Node', '$.Projects[0].Project.Java')");
         detector.Fail = true;
         var loaded = (await Open().RestoreAsync(default))!;
         Assert.Equal(Folder, Assert.Single(loaded.Desktop!.Settings!.Roots));
         var result = Assert.Single(loaded.Desktop.Projects);
         Assert.Null(result.Project.Node);
+        Assert.Null(result.Project.Java);
         Assert.Equal("10.0.303", result.Project.Sdk!.Version);
         Assert.Equal(Assert.Single(original.ProjectLinks), result.Match.Link);
     }
@@ -176,7 +177,7 @@ public sealed class DesktopScanTests : IDisposable, IProgress<string>
         var store = new SqliteScanStore(Database);
         var now = DateTimeOffset.UtcNow;
         await store.SaveAsync(new("legacy", now, now, [], []), ScanStatus.Successful, default);
-        Execute("DROP TABLE desktop_results");
+        Execute("DROP TABLE desktop_results; DROP TABLE java_observations");
         Assert.Null(await Open().RestoreAsync(default));
         Assert.Equal(now, (await store.LoadAsync("legacy", default))!.CompletedAt);
         Fixture();

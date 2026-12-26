@@ -55,24 +55,30 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
         var versions = inventory.ToDictionary(i => i.Id, i => i.Evidence[0].Version);
         var pythonCount = inventory.Count(i => i.Id.TechnologyId == "python");
         var nodeCount = inventory.Count(i => i.Id.TechnologyId == "nodejs");
+        var javaCount = inventory.Count(i => i.Id.TechnologyId == "java");
+        var mavenCount = inventory.Count(i => i.Id.TechnologyId == MavenVersion.TechnologyId);
         var settings = snapshot?.Desktop?.Settings;
         var pins = settings?.Pins.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var scope = settings == null ? snapshot?.Desktop?.Folder ?? "Inventory only" :
             settings.AllFixed ? "Fixed drives and selected locations" : $"{settings.Roots.Count} folders · {settings.Pins.Count} pins";
         var stale = results.Count(r => r.Stale);
         var skipped = snapshot?.Desktop?.Skipped ?? [];
-        Summary = snapshot == null ? "Choose Refresh to discover Windows .NET, Node.js and Python installations." :
-            $"{sdkCount} SDKs · {inventory.Count - sdkCount - nodeCount - pythonCount} runtimes · {nodeCount} Node.js · {pythonCount} Python · {results.Count - stale} projects";
+        Summary = snapshot == null ? "Choose Refresh to discover Windows .NET, Node.js, Python, Java and Maven installations." :
+            $"{sdkCount} SDKs · {inventory.Count - sdkCount - nodeCount - pythonCount - javaCount - mavenCount} runtimes · {nodeCount} Node.js · {pythonCount} Python · {javaCount} Java · {mavenCount} Maven · {results.Count - stale} projects";
         LastScan = snapshot == null ? "No successful scan yet" :
             $"Last scan   {snapshot.CompletedAt.ToLocalTime():G}\n{stale} stale · {skipped.Count} skipped · {scope}";
         InstalledHeading = inventory.Count > 0 ? "Windows installations" :
-            snapshot == null ? "Refresh to list SDKs, runtimes, Node.js and Python." : "No SDKs, runtimes, Node.js or Python found.";
+            snapshot == null ? "Refresh to list SDKs, runtimes, Node.js, Python, Java and Maven." : "No SDKs, runtimes, Node.js, Python, Java or Maven found.";
         ProjectsHeading = results.Count > 0 ? "Project requirements" :
             snapshot?.Desktop?.Folder == null && settings == null ? "Choose a folder, then Refresh to inspect its project files." :
-            "No .csproj, .fsproj, .vbproj, package.json, pyproject.toml or requirements.txt files in scope.";
+            "No .csproj, .fsproj, .vbproj, package.json, pyproject.toml, requirements.txt, pom.xml or Java sources in scope.";
         Installed = inventory.Select(i =>
         {
-            var evidence = i.Evidence.Select(e => $"{e.Version} · {e.Architecture ?? "Unknown architecture"} · {e.Source}\n{e.ObservedLocation}");
+            var evidence = i.Evidence.Select(e => i.Id.TechnologyId == MavenVersion.TechnologyId
+                ? $"Observed Maven {e.Version} · {e.Source}\n{e.ObservedLocation}"
+                : $"{e.Version} · {e.Architecture ?? "Unknown architecture"} · {e.Source}\n{e.ObservedLocation}");
+            if (i.Evidence[0].Java is { } java)
+                evidence = evidence.Prepend($"Vendor · {java.Vendor ?? "Unknown"}\nJVM · {java.Jvm ?? "Unknown"}");
             var linked = links[i.Id].Select(l => l.Confidence == "Unresolved"
                 ? $"Unresolved candidate · {l.Path}\n{l.Evidence}"
                 : $"{l.Confidence} project · {l.Path}\n{l.Evidence}")
@@ -86,7 +92,22 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
             var frameworks = p.TargetFrameworks.Count == 0 ? "None read" : string.Join(", ", p.TargetFrameworks);
             var confidence = UpdateImpact.Confidence(r.Match);
             var candidates = r.Match.Candidates.Select(c => $"\n{(r.Match.Link == null ? "Candidate" : confidence + " SDK")} · {c.CanonicalLocation}");
-            var prefix = (r.Stale ? "Stale · " : "") + (pins?.Contains(p.ProjectPath) == true ? "Pinned · " : "");
+            var pinned = pins?.Contains(p.ProjectPath) == true || p.Java?.Sources.Any(s => pins?.Contains(s) == true) == true;
+            var prefix = (r.Stale ? "Stale · " : "") + (pinned ? "Pinned · " : "");
+            if (p.Maven is { } maven) return MavenCard(r, maven, prefix, versions);
+            if (p.Java is { } java)
+            {
+                var status = r.Match.Link == null ? $"Unresolved · {r.Match.Status}" : confidence;
+                var lines = new List<string> { java.BuildContext ? "Java sources in build context" : "Standalone Java sources" };
+                if (java.Sources.FirstOrDefault() is { } source) lines.Add($"Source evidence · {source}");
+                lines.AddRange(java.Pins.Select(pin => $"Declared JDK · {pin.Literal} · {pin.Source}"));
+                lines.AddRange(java.Modules.Select(m => $"Module · {m.Name} · {m.Source}"));
+                lines.AddRange(java.Issues);
+                lines.Add(r.Match.Evidence);
+                lines.AddRange(r.Match.Candidates.Select(c =>
+                    $"{(r.Match.Link == null ? "Candidate" : "Inferred JDK")} {(!r.Stale ? versions.GetValueOrDefault(c) : null)} · {c.CanonicalLocation}"));
+                return new($"{prefix}{status} · Java · {p.ProjectPath}", string.Join("\n", lines));
+            }
             if (p.Python is { } python)
             {
                 var status = r.Match.Link == null ? $"Unresolved · {r.Match.Status}" : confidence;
@@ -118,9 +139,46 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
         Dependencies = results.SelectMany(DependencyCards).ToArray();
         FilteredDependencies = Dependencies;
         Warnings = Projects.Where((_, index) => results[index].Stale || results[index].Project.Node?.Warning != null ||
-                results[index].Project.Python?.Issues.Count > 0 || results[index].Match.Link == null)
+                results[index].Project.Python?.Issues.Count > 0 || results[index].Project.Java?.Issues.Count > 0 ||
+                results[index].Project.Maven?.Issues.Count > 0 ||
+                results[index].MavenJdkMatch is { Link: null } || results[index].Match.Link == null)
             .Concat(skipped.Select(reason => new ResultCard("Skipped", reason)))
             .ToArray();
+    }
+
+    private static ResultCard MavenCard(ProjectResult result, MavenProject maven, string prefix, Dictionary<InstallationId, string?> versions)
+    {
+        var project = result.Project;
+        var lines = new List<string>();
+        if (maven.WrapperVersion != null) lines.Add($"Declared wrapper distribution · {maven.WrapperVersion}");
+        if (maven.SdkmanVersion != null) lines.Add($"Declared SDKMAN! Maven pin · {maven.SdkmanVersion}");
+        lines.AddRange(maven.EnforcerRules.Select(rule => $"Declared Enforcer rule · {rule}"));
+        lines.AddRange(maven.Modules.Select(path => $"Scanned module · {path}"));
+        lines.AddRange(maven.Aggregators.Select(path => $"Module of · {path}"));
+        lines.AddRange(maven.CompilerReleases.Select(release => $"Compiler output release · {release}"));
+        lines.AddRange(maven.JdkRequests.Select(request =>
+            $"Declared JDK toolchain · Version {request.Version ?? "unspecified"} · Vendor {request.Vendor ?? "unspecified"}"));
+        lines.AddRange(maven.Issues);
+        if (project.Java is { } java)
+        {
+            lines.AddRange(java.Pins.Select(pin => $"Declared SDKMAN! JDK · {pin.Literal} · {pin.Source}"));
+            lines.AddRange(java.Modules.Select(module => $"Java module · {module.Name} · {module.Source}"));
+            lines.AddRange(java.Issues);
+        }
+        AddMatch("Maven distribution", result.Match);
+        if (result.MavenJdkMatch is { } jdk) AddMatch("JDK", jdk);
+        return new($"{prefix}{UpdateImpact.Confidence(result.Match)} · Maven · {project.ProjectPath}", string.Join("\n", lines));
+
+        void AddMatch(string role, SdkMatch match)
+        {
+            lines.Add($"{UpdateImpact.Confidence(match)} · {role} · {match.Evidence}");
+            foreach (var id in match.Candidates)
+            {
+                var label = match.Link == null ? "Candidate" : result.Stale ? "Previously linked" : "Observed";
+                var version = !result.Stale && versions.GetValueOrDefault(id) is { } value ? $" {value}" : "";
+                lines.Add($"{label} {role}{version} · {id.CanonicalLocation}");
+            }
+        }
     }
 
     private static IEnumerable<ResultCard> UpdateCards(IReadOnlyList<UpdateRow> rows, ILookup<InstallationId, ProjectUse> links,
@@ -128,7 +186,7 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
     {
         // Separate private/unchecked rows from public proposals and preserve legacy comparisons.
         foreach (var group in rows.GroupBy(r => (r.Key, r.Target, r.Verdict.LatestStable, r.Origin,
-                     Legacy: r.Impact == null ? r.Location : null)))
+                     Location: r.Impact == null || r.Key.Source == MavenVersion.ReleaseSource && r.Target == null ? r.Location : null)))
         {
             var first = group.First();
             var key = first.Key;
@@ -149,7 +207,7 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
                 var v = row.Verdict;
                 if (row.ProjectPath is { } path)
                 {
-                    var label = row.Target == null ? "Package" : confidence.GetValueOrDefault(path, "Unresolved");
+                    var label = row.Target == null && key.Source != MavenVersion.ReleaseSource ? "Package" : confidence.GetValueOrDefault(path, "Unresolved");
                     lines.Add($"{label} · {path}");
                 }
                 if (row.Impact == null) lines.Add($"{row.Location}\nRefresh for project impact.");
@@ -175,6 +233,31 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
     private static IEnumerable<ResultCard> DependencyCards(ProjectResult result)
     {
         var p = result.Project;
+        if (p.Maven is { } maven)
+        {
+            var stale = result.Stale ? "Stale · " : "";
+            foreach (var dependency in maven.Dependencies)
+                yield return new($"{stale}{(dependency.Managed ? "Managed declaration" : "Unverified direct dependency")} · " +
+                    $"{dependency.Group ?? "unknown group"}:{dependency.Artifact ?? "unknown artifact"}",
+                    $"Maven · {p.ProjectPath}\nDeclared version · {dependency.Version ?? "unknown"}\n" +
+                    $"Scope · {dependency.Scope ?? "unknown"}\nObserved version · unknown");
+            if (p.Java == null)
+            {
+                if (maven.Dependencies.Count == 0) yield return new($"{stale}Maven · {p.ProjectPath}", "No supported dependency declarations read.");
+                yield break;
+            }
+        }
+        if (p.Java is { } java)
+        {
+            var stale = result.Stale ? "Stale · " : "";
+            var modules = java.Modules.SelectMany(m => m.Requires.Select(edge => new ResultCard(
+                $"{stale}Unverified · {edge.Name}", $"Java · {p.ProjectPath}\n{m.Name} requires " +
+                (edge.Static ? "static " : "") + (edge.Transitive ? "transitive " : "") +
+                $"{edge.Name}\n{m.Source}\nModule declaration only · Artifact and version unknown."))).ToArray();
+            if (modules.Length == 0) yield return new($"{stale}Java · {p.ProjectPath}", "No supported Java module requirements read.");
+            foreach (var module in modules) yield return module;
+            yield break;
+        }
         var owner = (result.Stale ? "Stale · " : "") +
             (p.Node?.Language ?? (p.Python != null ? "Python" : ".NET")) + " · " + p.ProjectPath;
         if (p.Dependencies is not { } report)

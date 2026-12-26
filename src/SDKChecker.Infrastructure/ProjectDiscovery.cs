@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using SDKChecker.Core;
 using SDKChecker.Infrastructure.DotNet;
+using SDKChecker.Infrastructure.Java;
+using SDKChecker.Infrastructure.Maven;
 using SDKChecker.Infrastructure.Node;
 using SDKChecker.Infrastructure.Python;
 
@@ -12,7 +14,7 @@ public sealed class ProjectDiscovery : IProjectDiscovery
     private static readonly HashSet<string> Ignored = new(Paths)
     {
         ".git", ".svn", ".hg", ".vs", ".venv", "venv", "bin", "obj", "node_modules",
-        ".nuget", "vendor", "dist", "$Recycle.Bin", "System Volume Information"
+        ".nuget", "vendor", "dist", "target", ".m2", ".mvn", ".gradle", "$Recycle.Bin", "System Volume Information"
     };
     private readonly Func<IEnumerable<string>> fixedDrives;
     private readonly Func<DirectoryInfo, IEnumerable<FileSystemInfo>> enumerate;
@@ -31,7 +33,7 @@ public sealed class ProjectDiscovery : IProjectDiscovery
         path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar,
             StringComparison.OrdinalIgnoreCase);
 
-    private static bool Manifest(string path) => PythonProjects.IsMarker(path) ||
+    private static bool Manifest(string path) => PythonProjects.IsMarker(path) || MavenProjects.IsMarker(path) ||
         Paths.Equals(Path.GetFileName(path), "package.json") ||
         Path.GetExtension(path).ToLowerInvariant() is ".csproj" or ".fsproj" or ".vbproj";
 
@@ -63,6 +65,7 @@ public sealed class ProjectDiscovery : IProjectDiscovery
         var found = new Dictionary<string, ProjectManifest>(Paths);
         var locks = new List<string>();
         var node = new NodeReader(token);
+        var java = new JavaProjects(token);
         var yaml = new HashSet<string>(Paths);
         var typescript = new HashSet<string>(Paths);
         var skipped = new List<string>();
@@ -71,6 +74,7 @@ public sealed class ProjectDiscovery : IProjectDiscovery
         var visited = new HashSet<string>(Paths);
         var timer = Stopwatch.StartNew();
         bool Excluded(string path) => excluded.Any(e => Within(path, e));
+        var maven = new MavenProjects(Excluded, token);
 
         void Skip(string path, string reason)
         {
@@ -83,7 +87,12 @@ public sealed class ProjectDiscovery : IProjectDiscovery
             try
             {
                 if (!Manifest(file)) throw new IOException("Unsupported project extension.");
-                if (PythonProjects.IsMarker(file))
+                if (MavenProjects.IsMarker(file))
+                {
+                    if (!MavenProjects.InScope(file, boundary)) throw new IOException("Maven POM is outside supported discovery locations.");
+                    found.Add(file, maven.Read(file, boundary));
+                }
+                else if (PythonProjects.IsMarker(file))
                 {
                     if ((File.GetAttributes(file) & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0)
                         throw new IOException("Linked or offline project.");
@@ -143,8 +152,13 @@ public sealed class ProjectDiscovery : IProjectDiscovery
                         {
                             if ((entry.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0)
                                 Skip(entry.FullName, "Linked or offline project");
-                            else await Read(entry.FullName, root).ConfigureAwait(false);
+                            else if (!MavenProjects.IsMarker(entry.Name) || MavenProjects.InScope(entry.FullName, root))
+                            {
+                                if (MavenProjects.IsMarker(entry.Name)) java.Observe(entry, root, false);
+                                await Read(entry.FullName, root).ConfigureAwait(false);
+                            }
                         }
+                        else java.Observe(entry, root, Excluded(entry.FullName));
                     }
                 }
                 catch (Exception error) when (Inaccessible(error)) { Skip(directory, error.Message); }
@@ -159,7 +173,12 @@ public sealed class ProjectDiscovery : IProjectDiscovery
             var directory = Path.GetDirectoryName(pin)!;
             try { CheckDirectory(directory); }
             catch (Exception error) when (Inaccessible(error)) { Skip(pin, error.Message); continue; }
-            await Read(pin, directory).ConfigureAwait(false);
+            if (JavaProjects.IsDescriptor(pin))
+            {
+                try { java.Pin(pin, Excluded); }
+                catch (Exception error) when (Inaccessible(error)) { Skip(pin, "Java descriptor unavailable"); }
+            }
+            else await Read(pin, directory).ConfigureAwait(false);
         }
 
         foreach (var directory in typescript)
@@ -171,7 +190,7 @@ public sealed class ProjectDiscovery : IProjectDiscovery
         }
         var folders = found.Values.ToLookup(p => Path.GetDirectoryName(p.ProjectPath)!, Paths);
         var dotNetCounts = folders.ToDictionary(g => g.Key,
-            g => g.Count(p => p.Node == null && !PythonProjects.IsMarker(p.ProjectPath)), Paths);
+            g => g.Count(p => p.Node == null && p.Maven == null && !PythonProjects.IsMarker(p.ProjectPath)), Paths);
         foreach (var path in locks)
         {
             token.ThrowIfCancellationRequested();
@@ -192,17 +211,32 @@ public sealed class ProjectDiscovery : IProjectDiscovery
         }
         var local = PythonProjects.Resolve(found, pins, Excluded, token);
         await NodeWorkspaces.Resolve(found, yaml, skipped, token).ConfigureAwait(false);
+        maven.Relate(found);
         progress.Report($"Inspecting dependencies for {found.Count} projects…");
         foreach (var (path, project) in found)
         {
+            if (project.Maven != null) continue;
             var shared = dotNetCounts.GetValueOrDefault(Path.GetDirectoryName(path)!) > 1;
             found[path] = project with { Dependencies = new DependencyReader(project, Excluded, token).Read(shared) };
+        }
+        foreach (var project in java.Collect(pins))
+        {
+            if (found.TryGetValue(project.ProjectPath, out var existing) && existing.Maven != null)
+                found[project.ProjectPath] = existing with { Java = project.Java };
+            else found.Add(project.ProjectPath, project);
         }
         var stale = new List<ProjectResult>();
         foreach (var result in previous)
         {
             token.ThrowIfCancellationRequested();
             var path = result.Project.ProjectPath;
+            if (result.Project.Java?.Sources.Any(s => HasSkippedAncestor(s, unscanned)) == true)
+            {
+                // An aggregated Java project can be partially skipped while its build root is still readable.
+                found.Remove(path);
+                stale.Add(result with { Stale = true });
+                continue;
+            }
             if (found.ContainsKey(path) || (result.Project.Python != null &&
                 found.ContainsKey(Path.Combine(Path.GetDirectoryName(path)!,
                     Paths.Equals(Path.GetFileName(path), "pyproject.toml") ? "requirements.txt" : "pyproject.toml")))) continue;
@@ -210,7 +244,9 @@ public sealed class ProjectDiscovery : IProjectDiscovery
             if (pins.Contains(path) || !roots.Any(r => Within(path, r)) || HasSkippedAncestor(path, unscanned))
                 stale.Add(result with { Stale = true });
         }
-        return new(found.Values.ToArray(), stale, skipped) { LocalInstallations = local };
+        var toolchains = found.Values.Any(p => p.Maven?.JdkRequests.Count > 0)
+            ? maven.ReadToolchains(settings.MavenToolchainsPath, skipped.Add) : [];
+        return new(found.Values.ToArray(), stale, skipped) { LocalInstallations = local, MavenToolchains = toolchains };
     }
 
     private static bool HasSkippedAncestor(string path, HashSet<string> skipped)

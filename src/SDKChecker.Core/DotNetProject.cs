@@ -10,6 +10,8 @@ public record ProjectManifest(string ProjectPath, IReadOnlyList<string> TargetFr
     public PythonProject? Python { get; init; }
     public DependencyReport? Dependencies { get; init; }
     public NodeProject? Node { get; init; }
+    public JavaProject? Java { get; init; }
+    public MavenProject? Maven { get; init; }
 }
 
 public sealed record DotNetProject(string ProjectPath, IReadOnlyList<string> TargetFrameworks,
