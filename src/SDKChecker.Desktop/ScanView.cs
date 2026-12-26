@@ -14,7 +14,7 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
     public IReadOnlyList<ResultCard> Projects { get; }
     public IReadOnlyList<ResultCard> Updates { get; }
     public string UpdatesHeading => Updates.Count == 0 ? "Refresh to compare versions. Online checks are in Settings." :
-        $"Stable releases · {Updates.Count} comparisons · advisory only";
+        $"Latest stable impact · {Updates.Count} targets · advisory only";
     public IReadOnlyList<ResultCard> Dependencies { get; }
     public string DependenciesHeading => Dependencies.Count == 0 ? "Refresh to inspect project dependencies." :
         $"Local evidence · {FilteredDependencies.Count} of {Dependencies.Count} cards";
@@ -39,17 +39,13 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
 
     public ScanView(ScanSnapshot? snapshot)
     {
-        Updates = (snapshot?.Desktop?.Releases?.Rows ?? []).Select(row =>
-        {
-            var check = row.CheckedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz") ?? "Never checked";
-            var v = row.Verdict;
-            return new ResultCard($"{v.Status} · {row.Key.Source} · {row.Key.Name}",
-                $"Observed {row.Installed ?? "unknown"} · Latest stable {v.LatestStable ?? "unknown"} · Compatible {v.Compatible ?? "unknown"}\n" +
-                $"Rule · {row.Rule ?? "No constraint applied"}\n{row.Origin} · {check}\n{row.Location}");
-        }).ToArray();
         var inventory = Inventory.FromObservations(snapshot?.Observations ?? []);
         var results = snapshot?.Desktop?.Projects ?? [];
-        var links = (snapshot?.ProjectLinks ?? []).ToLookup(l => l.InstallationId);
+        var links = snapshot?.Desktop == null
+            ? (snapshot?.ProjectLinks ?? []).ToLookup(l => l.InstallationId,
+                l => new ProjectUse(l.ProjectPath, "Inferred", l.Evidence))
+            : UpdateImpact.Reverse(results);
+        Updates = UpdateCards(snapshot?.Desktop?.Releases?.Rows ?? [], links).ToArray();
         var sdkCount = inventory.Count(i => i.Id.TechnologyId == "dotnet-sdk");
         var versions = inventory.ToDictionary(i => i.Id, i => i.Evidence[0].Version);
         var pythonCount = inventory.Count(i => i.Id.TechnologyId == "python");
@@ -72,7 +68,10 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
         Installed = inventory.Select(i =>
         {
             var evidence = i.Evidence.Select(e => $"{e.Version} · {e.Architecture ?? "Unknown architecture"} · {e.Source}\n{e.ObservedLocation}");
-            var linked = links[i.Id].Select(l => $"Inferred project · {l.ProjectPath}");
+            var linked = links[i.Id].Select(l => l.Confidence == "Unresolved"
+                ? $"Unresolved candidate · {l.Path}\n{l.Evidence}"
+                : $"{l.Confidence} project · {l.Path}\n{l.Evidence}")
+                .DefaultIfEmpty("No linked projects or candidates in this scan.");
             return new ResultCard($"{i.Evidence[0].ComponentName ?? i.Id.TechnologyId}  {i.Evidence[0].Version}  {i.Evidence[0].Architecture}",
                 string.Join("\n", new[] { $"Canonical path · {i.Id.CanonicalLocation}" }.Concat(evidence).Concat(linked)));
         }).ToArray();
@@ -80,11 +79,12 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
         {
             var p = r.Project;
             var frameworks = p.TargetFrameworks.Count == 0 ? "None read" : string.Join(", ", p.TargetFrameworks);
-            var candidates = r.Match.Candidates.Select(c => $"\n{(r.Match.Link == null ? "Candidate" : "Inferred SDK")} · {c.CanonicalLocation}");
+            var confidence = UpdateImpact.Confidence(r.Match);
+            var candidates = r.Match.Candidates.Select(c => $"\n{(r.Match.Link == null ? "Candidate" : confidence + " SDK")} · {c.CanonicalLocation}");
             var prefix = (r.Stale ? "Stale · " : "") + (pins?.Contains(p.ProjectPath) == true ? "Pinned · " : "");
             if (p.Python is { } python)
             {
-                var status = r.Match.Link == null ? $"Unresolved · {r.Match.Status}" : "Inferred";
+                var status = r.Match.Link == null ? $"Unresolved · {r.Match.Status}" : confidence;
                 var lines = r.Match.Candidates.Select(c =>
                     $"{(r.Match.Link == null ? "Candidate" : "Interpreter")} {(!r.Stale ? versions.GetValueOrDefault(c) : null)} · {c.CanonicalLocation}");
                 return new ResultCard($"{prefix}{status} · Python · {p.ProjectPath}",
@@ -92,8 +92,8 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
             }
             if (p.Node is { } node)
             {
-                var status = r.Match.Status == SdkMatchStatus.MissingPin ? "No Node.js rule" : Label(r.Match.Status);
-                if (r.Match.Link == null) status = "Unresolved · " + status;
+                var status = r.Match.Link != null ? confidence : "Unresolved · " +
+                    (r.Match.Status == SdkMatchStatus.MissingPin ? "No Node.js rule" : Label(r.Match.Status));
                 var lines = new List<string> { $"Package manager · {node.Manager}" };
                 lines.AddRange(node.ManagerEvidence);
                 if (node.Warning != null) lines.Add(node.Warning);
@@ -102,18 +102,61 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
                 lines.AddRange(node.Requirements.Select(v => $"Node.js · {v.Rule} · {v.Source}"));
                 lines.Add(r.Match.Evidence);
                 lines.AddRange(r.Match.Candidates.Select(c =>
-                    $"{(r.Match.Link == null ? "Candidate" : "Inferred Node.js")} {(!r.Stale ? versions.GetValueOrDefault(c) : null)} · {c.CanonicalLocation}"));
+                    $"{(r.Match.Link == null ? "Candidate" : confidence + " Node.js")} {(!r.Stale ? versions.GetValueOrDefault(c) : null)} · {c.CanonicalLocation}"));
                 return new ResultCard($"{prefix}{status} · {node.Language} · {p.ProjectPath}", string.Join("\n", lines));
             }
-            return new ResultCard($"{prefix}{Label(r.Match.Status)} · {p.ProjectPath}",
+            var sdkStatus = r.Match.Link == null ? $"Unresolved · {Label(r.Match.Status)}" : confidence;
+            return new ResultCard($"{prefix}{sdkStatus} · {p.ProjectPath}",
                 $"Target frameworks · {frameworks}\nglobal.json · {p.GlobalJsonPath ?? "None read in this folder"}\n" +
                 $"SDK requirement · {p.Sdk?.Version ?? "No pin read"}\n{r.Match.Evidence}" + string.Concat(candidates));
         }).ToArray();
         Dependencies = results.SelectMany(DependencyCards).ToArray();
         FilteredDependencies = Dependencies;
-        Warnings = Projects.Where((_, index) => results[index].Stale || results[index].Project.Node?.Warning != null || results[index].Match.Status != SdkMatchStatus.Inferred)
+        Warnings = Projects.Where((_, index) => results[index].Stale || results[index].Project.Node?.Warning != null ||
+                results[index].Project.Python?.Issues.Count > 0 || results[index].Match.Link == null)
             .Concat(skipped.Select(reason => new ResultCard("Skipped", reason)))
             .ToArray();
+    }
+
+    private static IEnumerable<ResultCard> UpdateCards(IReadOnlyList<UpdateRow> rows, ILookup<InstallationId, ProjectUse> links)
+    {
+        // Separate private/unchecked rows from public proposals and preserve legacy comparisons.
+        foreach (var group in rows.GroupBy(r => (r.Key, r.Target, r.Verdict.LatestStable, r.Origin,
+                     Legacy: r.Impact == null ? r.Location : null)))
+        {
+            var first = group.First();
+            var key = first.Key;
+            var lines = new List<string>();
+            var uses = first.Target == null ? [] : links[first.Target].ToArray();
+            var confidence = uses.Where(u => u.Confidence != "Unresolved")
+                .ToDictionary(u => u.Path, u => u.Confidence, StringComparer.OrdinalIgnoreCase);
+            if (first.Target != null) lines.Add($"{first.Target.EnvironmentId} · {first.Location}");
+            var count = group.Count(r => r.ProjectPath != null);
+            if (count > 0) lines.Add($"Affected projects · {count}");
+            foreach (var row in group)
+            {
+                var v = row.Verdict;
+                if (row.ProjectPath is { } path)
+                {
+                    var label = row.Target == null ? "Package" : confidence.GetValueOrDefault(path, "Unresolved");
+                    lines.Add($"{label} · {path}");
+                }
+                if (row.Impact == null) lines.Add($"{row.Location}\nRefresh for project impact.");
+                else if (row.ProjectPath == null) lines.Add("Unknown · no linked projects in this scan.");
+                else lines.Add(row.Impact);
+                var compatible = row.Rule == null ? "unknown" : v.Compatible ?? "unknown";
+                lines.Add($"Version status · {v.Status} · Observed {row.Installed ?? "unknown"} · Latest stable {v.LatestStable ?? "unknown"} · Compatible {compatible}");
+                if (row.Impact == null || v.LatestStable == null)
+                    lines.Add($"Rule · {row.Rule ?? "No constraint applied"}");
+            }
+            lines.AddRange(uses.Where(u => u.Confidence == "Unresolved")
+                .Select(u => $"Unknown · Unresolved candidate · {u.Path}\n{u.Evidence}"));
+            var check = first.CheckedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz") ?? "Never checked";
+            lines.Add($"{first.Origin} · {check}");
+            var title = first.Impact == null ? first.Verdict.Status.ToString() :
+                first.Verdict.LatestStable is { } proposed ? $"Impact of {proposed}" : "Impact unknown";
+            yield return new($"{title} · {key.Source} · {key.Name}", string.Join("\n", lines));
+        }
     }
 
     private static IEnumerable<ResultCard> DependencyCards(ProjectResult result)

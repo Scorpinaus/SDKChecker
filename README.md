@@ -91,6 +91,26 @@ the .NET runtime channel version. Python interpreter comparisons use the officia
 downloads list. No interpreter, platform, ABI or dependency graph compatibility is inferred.
 See [WI-012 fixtures and Windows review](tests/Versions.md).
 
+### Reverse lookup and update impact
+
+**Installed** lists matching projects by environment, technology and canonical location.
+**Projects** shows the same evidence. A confirmed Python match means an explicit
+`python.defaultInterpreterPath` in project-local `.vscode/settings.json` points at a
+verified adjacent `.venv` or `venv` Scripts/python.exe by absolute path or
+`${workspaceFolder}`. This confirms the configured VS Code default only. Active use
+is unverified. A unique version match or adjacent interpreter remains inferred.
+Unresolved candidates appear separately. Projects without candidates remain in
+Projects. Stale results never count toward current impact.
+
+**Updates** groups the latest stable proposal by installation or by package source,
+name and release, keeping unchecked metadata separate. Each project's constraint is
+checked independently of the observed version. For example, a missing package can
+still have a declaration excluding the release. The version status also considers
+the current installation. An allowed rule gives no guarantee about runtime behavior.
+Interpreter compatibility, unsupported rules and missing metadata remain unknown.
+After upgrading from earlier snapshots, refresh to populate impact. See the
+[WI-013 Windows review](tests/Impact.md) for offline fixtures and expected results.
+
 ## Projects
 
 - [Core](src/SDKChecker.Core) owns platform-independent models and rules.

@@ -21,7 +21,7 @@ public interface IDotNetProjectReader
     Task<DotNetProject> ReadAsync(string projectPath, CancellationToken cancellationToken);
 }
 
-public enum SdkMatchStatus { Inferred, MissingPin, Unavailable, Ambiguous, Unsupported, InvalidManifest }
+public enum SdkMatchStatus { Inferred, MissingPin, Unavailable, Ambiguous, Unsupported, InvalidManifest, Confirmed }
 
 public sealed record SdkMatch(SdkMatchStatus Status, string Evidence,
     IReadOnlyList<InstallationId> Candidates, ProjectLink? Link);

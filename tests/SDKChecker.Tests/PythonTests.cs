@@ -34,6 +34,32 @@ public sealed class PythonTests : IDisposable
         new ProjectDiscovery(), new SqliteScanStore(Path.Combine(root.FullName, "scan.db")));
 
     [Fact]
+    public async Task ExplicitWorkspaceDefaultSurvivesRestartAndNeverFollowsExternalSettings()
+    {
+        EnvironmentFolder("app/.venv");
+        EnvironmentFolder("app/venv");
+        Put("app/requirements.txt");
+        const string file = "app/.vscode/settings.json";
+        Put(file, """{"python.defaultInterpreterPath":"${workspaceFolder}/.venv/Scripts/python.exe",}""");
+        var scan = Open(new(null, null));
+        var settings = ScanSettings.ForFolder(root.FullName);
+        await scan.RefreshAsync(settings, progress, default);
+        var saved = (await scan.RestoreAsync(default))!;
+        var id = Assert.Single(saved.ProjectLinks).InstallationId;
+        Assert.Contains(".venv", id.CanonicalLocation, StringComparison.OrdinalIgnoreCase);
+        var projects = saved.Desktop!.Projects;
+        Assert.Equal(SdkMatchStatus.Confirmed, Assert.Single(projects).Match.Status);
+        Assert.Equal("Confirmed", Assert.Single(UpdateImpact.Reverse(projects)[id]).Confidence);
+        Assert.Empty((await scan.RefreshAsync(settings with { Exclusions = [Path.Combine(root.FullName, "app/.vscode")] },
+            progress, default)).ProjectLinks);
+        Put(file, """{"python.defaultInterpreterPath":"../outside/python.exe"}""");
+        var unknown = await scan.RefreshAsync(settings, progress, default);
+        Assert.Empty(unknown.ProjectLinks);
+        Assert.Equal(2, unknown.Observations.Count);
+        Assert.Equal("Unresolved", Assert.Single(UpdateImpact.Reverse(unknown.Desktop!.Projects)[id]).Confidence);
+    }
+
+    [Fact]
     public async Task SameVersionEnvironmentsMergeOnlyTheirOwnEvidenceAndRestore()
     {
         var first = EnvironmentFolder("a/.venv");

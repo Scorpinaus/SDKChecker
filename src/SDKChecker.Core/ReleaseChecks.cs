@@ -5,7 +5,12 @@ namespace SDKChecker.Core;
 public sealed record ReleaseKey(string Source, string Name, string Channel = "stable");
 public sealed record ReleaseCache(ReleaseKey Key, IReadOnlyList<string> Versions, DateTimeOffset CheckedAt);
 public sealed record UpdateRow(ReleaseKey Key, string Location, string? Installed, string? Rule,
-    VersionVerdict Verdict, string Origin, DateTimeOffset? CheckedAt);
+    VersionVerdict Verdict, string Origin, DateTimeOffset? CheckedAt)
+{
+    public InstallationId? Target { get; init; }
+    public string? ProjectPath { get; init; }
+    public string? Impact { get; init; }
+}
 public sealed record ReleaseReport(IReadOnlyList<ReleaseCache> Cache, IReadOnlyList<UpdateRow> Rows);
 
 public interface IReleaseSource
@@ -25,7 +30,7 @@ public sealed class ReleaseChecks(IReleaseSource source)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         async Task Add(ReleaseKey key, string location, string? installed, string? rule, bool permitted,
-            Func<string, bool?>? constraint = null)
+            InstallationId? target, string? projectPath, Func<string, bool?>? constraint = null)
         {
             token.ThrowIfCancellationRequested();
             cache.TryGetValue(key, out var entry);
@@ -52,9 +57,12 @@ public sealed class ReleaseChecks(IReleaseSource source)
                 origins.Add(key, origin);
             }
             if (entry != null && origin != "Online") origin += " · cached";
-            rows.Add(new(key, location, installed, rule,
-                ReleaseRules.Compare(key.Source, installed, rule, entry?.Versions ?? [], constraint),
-                origin, entry?.CheckedAt));
+            var verdict = ReleaseRules.Compare(key.Source, installed, rule, entry?.Versions ?? [], constraint);
+            rows.Add(new(key, location, installed, rule, verdict, origin, entry?.CheckedAt)
+            {
+                Target = target, ProjectPath = projectPath,
+                Impact = UpdateImpact.Explain(key.Source, rule, verdict.LatestStable, constraint)
+            });
         }
 
         var links = projects.Where(p => !p.Stale && p.Match.Link != null)
@@ -73,8 +81,8 @@ public sealed class ReleaseChecks(IReleaseSource source)
                 foreach (var project in linked)
                 {
                     var rules = project.Node!.Requirements.Select(r => r.Rule).ToArray();
-                    await Add(new(id, id), location + "\n" + project.ProjectPath, current, string.Join(" & ", rules),
-                        true, v => AllRules(rules.Select(r => ReleaseRules.Allowed(id, r, v))));
+                    await Add(new(id, id), location, current, string.Join(" & ", rules),
+                        true, item.Id, project.ProjectPath, v => AllRules(rules.Select(r => ReleaseRules.Allowed(id, r, v))));
                 }
             }
             else if (id == "dotnet-sdk" && linked.Length > 0)
@@ -82,17 +90,27 @@ public sealed class ReleaseChecks(IReleaseSource source)
                 foreach (var project in linked)
                 {
                     var sdk = project.Sdk!;
-                    await Add(new(id, id), location + "\n" + project.ProjectPath, current,
-                        $"{sdk.Version} · {sdk.RollForward ?? "patch"}", true, v =>
+                    await Add(new(id, id), location, current,
+                        $"{sdk.Version} · {sdk.RollForward ?? "patch"}", true, item.Id, project.ProjectPath, v =>
                         {
                             var match = DotNetSdkMatcher.Match(project, item.Id.EnvironmentId,
                                 [item.Evidence[0] with { Version = v }], token);
-                            return match.Status == SdkMatchStatus.Unsupported ? null : match.Link != null;
+                            return match.Status switch
+                            {
+                                SdkMatchStatus.Inferred => true,
+                                SdkMatchStatus.Unavailable => false,
+                                _ => null
+                            };
                         });
                 }
             }
+            else if (id == "python" && linked.Length > 0)
+            {
+                foreach (var project in linked)
+                    await Add(new(id, id), name + " · " + location, current, null, true, item.Id, project.ProjectPath);
+            }
             else
-                await Add(new(id, id), name + " · " + location, current, null, true);
+                await Add(new(id, id), name + " · " + location, current, null, true, item.Id, null);
         }
 
         foreach (var result in projects.Where(p => !p.Stale))
@@ -106,7 +124,8 @@ public sealed class ReleaseChecks(IReleaseSource source)
                     Regex.IsMatch(name, @"\A[a-z0-9][a-z0-9._-]{0,213}\z") &&
                     !package.Private && package.Declared is { } declaration &&
                     !declaration.Contains("external or unsupported", StringComparison.Ordinal);
-                await Add(new(ecosystem, name), project.ProjectPath, package.Observed, package.Declared, permitted);
+                await Add(new(ecosystem, name), project.ProjectPath, package.Observed, package.Declared, permitted,
+                    null, project.ProjectPath);
             }
         }
         return new(cache.Values.ToArray(), rows);

@@ -6,6 +6,52 @@ namespace SDKChecker.Desktop.Tests;
 public class WorkspaceTests
 {
     [Fact]
+    public void ConfirmedAndCandidateUsesStaySeparateAcrossAllViews()
+    {
+        var id = new InstallationId("windows", "python", "python.exe");
+        var row = new InstallationObservation(id, "3.12", "alias", "test");
+        ProjectResult Owner(string path, PythonProject python) =>
+            new(new(path, [], null, null) { Python = python }, python.Match(path));
+        var linked = Owner("configured", new([id], []) { ConfiguredDefault = id });
+        var possible = Owner("possible", new([id], ["Incomplete"]));
+        var stale = Owner("historical", new([id], [])) with { Stale = true };
+        var update = new UpdateRow(new("python", "python"), "python.exe", "3.12", null,
+            new(VersionStatus.Outdated, "3.14", "3.14"), "cached", default)
+            { Target = id, ProjectPath = "configured", Impact = "Unknown · interpreter constraints were not evaluated" };
+        var view = new ScanView(new("desktop", default, default, [row], [linked.Match.Link!])
+            { Desktop = new(null, [linked, possible, stale]) { Releases = new([], [update]) } });
+        Assert.StartsWith("Confirmed", view.Projects[0].Title);
+        Assert.StartsWith("Unresolved", view.Projects[1].Title);
+        Assert.Equal(2, view.Warnings.Count);
+        foreach (var card in new[] { Assert.Single(view.Installed), Assert.Single(view.Updates) })
+        {
+            Assert.Contains("Confirmed", card.Details);
+            Assert.Contains("Unresolved candidate · possible", card.Details);
+            Assert.DoesNotContain("historical", card.Details);
+        }
+        Assert.Contains("Affected projects · 1", view.Updates[0].Details);
+        Assert.Contains("Unknown · interpreter", view.Updates[0].Details);
+    }
+
+    [Fact]
+    public void PackageImpactGroupsOwnersBySourceAndProposal()
+    {
+        var row = new UpdateRow(new("npm", "demo"), "a", "1.0.0", "^1",
+            new(VersionStatus.Incompatible, "2.0.0", "1.0.0"), "cached", default)
+            { ProjectPath = "a", Impact = "Incompatible · ^1 excludes 2.0.0" };
+        var rows = new[] { row, row with { ProjectPath = "b", Impact = "Unknown · unsupported" },
+            row with { Key = new("nuget", "demo"), ProjectPath = "other" } };
+        var view = new ScanView(new("desktop", default, default, [], [])
+            { Desktop = new(null, []) { Releases = new([], rows) } });
+        Assert.Equal(2, view.Updates.Count);
+        var details = view.Updates[0].Details;
+        Assert.Contains("Affected projects · 2", details);
+        Assert.Contains("Package · a\nIncompatible", details);
+        Assert.Contains("Package · b\nUnknown", details);
+        Assert.DoesNotContain("other", details);
+    }
+
+    [Fact]
     public void UpdateCardShowsEvidenceAndOriginalCheckTime()
     {
         var stamp = DateTimeOffset.Parse("2026-01-01T01:02:03Z");
@@ -190,7 +236,7 @@ public class WorkspaceTests
         var link = new ProjectLink("Demo.csproj", id, "Inferred");
         var projects = Enum.GetValues<SdkMatchStatus>().Select(status => new ProjectResult(
             new("Demo.csproj", ["net8.0"], "global.json", new("10.0.303", "disable", false)),
-            new(status, "reason", [id], status == SdkMatchStatus.Inferred ? link : null))).ToArray();
+            new(status, "reason", [id], status is SdkMatchStatus.Inferred or SdkMatchStatus.Confirmed ? link : null))).ToArray();
         var view = new ScanView(new("test", default, default,
             [sdk, sdk with { ObservedLocation = "alias" }, sdk with { Id = new("windows", "dotnet-sdk", "second") }],
             [link]) { Desktop = new("folder", projects) });
@@ -199,7 +245,8 @@ public class WorkspaceTests
         Assert.Contains("Inferred project", view.Installed[0].Details);
         Assert.DoesNotContain("Demo.csproj", view.Installed[1].Details);
         Assert.Equal(5, view.Warnings.Count);
-        Assert.Equal(6, view.Projects.Select(p => p.Title).Distinct().Count());
+        Assert.Equal(7, view.Projects.Select(p => p.Title).Distinct().Count());
+        Assert.Contains("Confirmed project", view.Installed[0].Details);
         Assert.Contains("Inferred SDK", view.Projects[0].Details);
     }
 }
