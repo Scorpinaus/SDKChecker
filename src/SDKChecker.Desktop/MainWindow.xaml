@@ -125,6 +125,10 @@
             <TabItem Header="Updates">
                 <DockPanel Margin="6">
                     <TextBlock DockPanel.Dock="Top" Text="{Binding Results.UpdatesHeading}" Style="{StaticResource Heading}"/>
+                    <Expander DockPanel.Dock="Bottom" Header="Recent simulation history (last 20)"
+                              Visibility="{Binding HasHistory, Converter={StaticResource VisibleIf}}">
+                        <ListBox MaxHeight="110" ItemsSource="{Binding History}" AutomationProperties.Name="Simulation history"/>
+                    </Expander>
                     <ListBox Style="{StaticResource Cards}" ItemsSource="{Binding Results.Updates}" AutomationProperties.Name="Stable release comparisons"/>
                 </DockPanel>
             </TabItem>

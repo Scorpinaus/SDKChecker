@@ -6,7 +6,7 @@ using SDKChecker.Core;
 
 namespace SDKChecker.Infrastructure.Storage;
 
-public sealed class SqliteScanStore : IDesktopScanStore, IScanSettingsStore
+public sealed class SqliteScanStore : IDesktopScanStore, IScanSettingsStore, IUpdateHistory
 {
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -35,6 +35,35 @@ public sealed class SqliteScanStore : IDesktopScanStore, IScanSettingsStore
     }, token);
 
     private readonly string? path;
+
+    public Task RecordAsync(UpdateAttempt attempt) => Task.Run(() =>
+    {
+        using var db = Open(CancellationToken.None);
+        using var command = db.CreateCommand();
+        command.CommandText = """
+            INSERT INTO simulated_updates(id, attempt_v1) VALUES ($id, $attempt)
+            ON CONFLICT(id) DO UPDATE SET attempt_v1 = excluded.attempt_v1
+            """;
+        command.Parameters.AddWithValue("$id", attempt.Id.ToString());
+        command.Parameters.AddWithValue("$attempt", JsonSerializer.Serialize(attempt));
+        command.ExecuteNonQuery();
+    });
+
+    public Task<IReadOnlyList<UpdateAttempt>> RecentAsync(CancellationToken token) =>
+        Task.Run<IReadOnlyList<UpdateAttempt>>(() =>
+        {
+            using var db = Open(token);
+            using var command = db.CreateCommand();
+            command.CommandText = "SELECT attempt_v1 FROM simulated_updates ORDER BY rowid DESC LIMIT 20";
+            using var reader = command.ExecuteReader();
+            var attempts = new List<UpdateAttempt>();
+            while (reader.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                attempts.Add(JsonSerializer.Deserialize<UpdateAttempt>(reader.GetString(0)) ?? throw new InvalidDataException());
+            }
+            return attempts;
+        }, token);
 
     public SqliteScanStore() { }
 
@@ -90,6 +119,9 @@ public sealed class SqliteScanStore : IDesktopScanStore, IScanSettingsStore
             connection.Open();
             using var schema = connection.CreateCommand();
             schema.CommandText = """
+                CREATE TABLE IF NOT EXISTS simulated_updates (
+                    id TEXT PRIMARY KEY, attempt_v1 TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS scan_settings (
                     id INTEGER PRIMARY KEY CHECK(id = 1), settings_v1 TEXT NOT NULL
                 );

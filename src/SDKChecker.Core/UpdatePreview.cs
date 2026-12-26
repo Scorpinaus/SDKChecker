@@ -6,6 +6,11 @@ public sealed record WinGetTarget(InstallationId Installation, string PackageId,
 
 public sealed record UpdatePreview(WinGetTarget? Target, string Guidance)
 {
+    internal static bool UniquePackage(WinGetTarget target, IReadOnlyList<WinGetTarget> targets) =>
+        targets.Count(t => string.Equals(t.PackageId, target.PackageId, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(t.Source, target.Source, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(t.Scope, target.Scope, StringComparison.OrdinalIgnoreCase)) == 1;
+
     public static UpdatePreview Evaluate(UpdateRow row, Installation? installation, IReadOnlyList<WinGetTarget> targets)
     {
         if (row.Key.Source is "npm" or "nuget" or "pypi")
@@ -19,10 +24,7 @@ public sealed record UpdatePreview(WinGetTarget? Target, string Guidance)
         var matches = targets.Where(t => t.Installation == id).ToArray();
         if (matches.Length == 0) return new(null, $"No verified WinGet owner. {manual}");
         var target = matches[0];
-        if (matches.Length != 1 || targets.Count(t =>
-                string.Equals(t.PackageId, target.PackageId, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(t.Source, target.Source, StringComparison.OrdinalIgnoreCase) &&
-                t.Scope == target.Scope) != 1)
+        if (matches.Length != 1 || !UniquePackage(target, targets))
             return new(null, $"Ambiguous WinGet target. {manual}");
 
         if (!target.OwnershipVerified || string.IsNullOrWhiteSpace(target.PackageId) ||

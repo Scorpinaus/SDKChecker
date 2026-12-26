@@ -1,5 +1,7 @@
 # WI-014 Windows review
 
+Historical instructions for the preview-only build. For the current Debug simulation use [WI-015 Windows review](UpdateExecution.md).
+
 Use PowerShell 7 with the existing restored dependencies. The Debug simulation uses invented paths and in-memory results. It creates no fixture folders or user database. The automated SQLite test creates and removes its own temporary directory.
 
 ## Compulsory

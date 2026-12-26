@@ -6,7 +6,7 @@ namespace SDKChecker.Desktop;
 
 public sealed record Location(string Kind, string Path);
 
-public sealed class WorkspaceViewModel : INotifyPropertyChanged
+public sealed partial class WorkspaceViewModel : INotifyPropertyChanged
 {
     private readonly IDesktopScan scan;
     private readonly IScanSettingsStore settingsStore;
@@ -49,38 +49,24 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged
     public ICommand Save { get; }
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    private readonly IReadOnlyList<WinGetTarget> targets;
+    private IReadOnlyList<WinGetTarget> targets;
     private bool reviewing;
 
     public WorkspaceViewModel(IDesktopScan scan, IScanSettingsStore settingsStore,
         Func<string?> pickFolder, Func<string?> pickProject,
-        Func<ResultCard, bool?>? confirm = null, IReadOnlyList<WinGetTarget>? simulatedTargets = null)
+        Func<ResultCard, bool?>? confirm = null, IReadOnlyList<WinGetTarget>? simulatedTargets = null,
+        UpdateExecution? execution = null)
     {
         this.scan = scan;
         this.settingsStore = settingsStore;
         targets = simulatedTargets?.ToArray() ?? [];
-        var preview = new Command(item =>
-        {
-            var card = (ResultCard)item!;
-            reviewing = true;
-            UpdateCommands();
-            try
-            {
-                Status = confirm!(card) == true
-                    ? $"Simulation confirmed for {card.PreviewTarget!.PackageId}. No update ran."
-                    : "Preview cancelled. No update ran.";
-            }
-            finally
-            {
-                reviewing = false;
-                UpdateCommands();
-            }
-        }, item => CanEdit && confirm != null && item is ResultCard { CanPreview: true } &&
-            Results.Updates.Any(current => ReferenceEquals(current, item)));
+        this.confirm = confirm;
+        this.execution = execution;
+        var preview = new Command(async item => await ReviewAsync((ResultCard)item!), CanReview);
         commands.Add(preview);
         Preview = preview;
         Refresh = Bind(async _ => await RefreshAsync());
-        Cancel = Bind(_ => CancelScan(), () => active is { IsCancellationRequested: false });
+        Cancel = Bind(_ => CancelOperation(), () => active is { IsCancellationRequested: false });
         ChooseFolder = Bind(_ => Pick(pickFolder, path => settings with { Roots = Add(settings.Roots, path) }));
         Exclude = Bind(_ => Pick(pickFolder, path => settings with { Exclusions = Add(settings.Exclusions, path) }));
         Pin = Bind(_ => Pick(pickProject, path => settings with { Pins = Add(settings.Pins, path) }));
@@ -161,6 +147,7 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged
             Results = await Task.Run(() => new ScanView(snapshot, targets));
             Changed(nameof(Results));
             Status = operation == Operation.Restore ? "Showing saved results" : "Refresh complete";
+            if (operation == Operation.Restore && execution != null) await LoadHistoryAsync(source.Token);
         }
         catch (OperationCanceledException) when (source.IsCancellationRequested)
         {
@@ -174,7 +161,7 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged
         }
     }
 
-    private void CancelScan()
+    private void CancelOperation()
     {
         Status = "Cancelling…";
         active?.Cancel();

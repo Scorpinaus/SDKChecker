@@ -1,4 +1,5 @@
 using System.Windows;
+using System.IO;
 using Microsoft.Win32;
 using SDKChecker.Core;
 using SDKChecker.Infrastructure;
@@ -15,6 +16,12 @@ public partial class MainWindow : Window
         var workspace = CreateWorkspace();
         DataContext = workspace;
         Loaded += async (_, _) => await workspace.RestoreAsync();
+        Closing += (_, e) =>
+        {
+            if (!workspace.Updating) return;
+            e.Cancel = true;
+            workspace.Cancel.Execute(null);
+        };
         Closed += (_, _) => workspace.Cancel.Execute(null);
     }
 
@@ -23,10 +30,21 @@ public partial class MainWindow : Window
 #if DEBUG
         if (Environment.GetCommandLineArgs().Contains("--simulate-winget"))
         {
-            Title = "SDKChecker · WinGet simulation · in memory";
-            var fixture = new UpdateSimulation();
+            var mode = Environment.GetEnvironmentVariable("SDKCHECKER_SIMULATION") switch
+            {
+                "failure" => SimulationMode.Failure,
+                "changed" => SimulationMode.Changed,
+                "mismatch" => SimulationMode.Mismatch,
+                _ => SimulationMode.Success
+            };
+            Title = $"SDKChecker · WinGet simulation · {mode}";
+            var fixture = new UpdateSimulation(mode, 4000);
+            var path = Environment.GetEnvironmentVariable("SDKCHECKER_SIMULATION_DB") ??
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "SDKChecker", "simulation.db");
             return new(fixture, fixture, () => null, () => null,
-                card => new UpdateDialog(card) { Owner = this }.ShowDialog(), fixture.Targets);
+                card => new UpdateDialog(card) { Owner = this }.ShowDialog(), fixture.Targets,
+                new UpdateExecution(fixture, new SqliteScanStore(path)));
         }
 #endif
         var store = new SqliteScanStore();

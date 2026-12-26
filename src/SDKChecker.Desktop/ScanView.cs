@@ -18,7 +18,7 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
     public IReadOnlyList<ResultCard> Projects { get; }
     public IReadOnlyList<ResultCard> Updates { get; }
     public string UpdatesHeading => Updates.Count == 0 ? "Refresh to compare versions. Online checks are in Settings." :
-        $"Latest stable impact · {Updates.Count} targets · no updates will run";
+        $"Latest stable impact · {Updates.Count} targets · real updates disabled";
     public IReadOnlyList<ResultCard> Dependencies { get; }
     public string DependenciesHeading => Dependencies.Count == 0 ? "Refresh to inspect project dependencies." :
         $"Local evidence · {FilteredDependencies.Count} of {Dependencies.Count} cards";

@@ -115,9 +115,13 @@ After upgrading from earlier snapshots, refresh to populate impact. See the
 
 The normal workspace supplies no verified WinGet ownership records. Installation
 cards point to manual checks and project packages remain advisory. The
-[WI-014 Debug simulation](tests/UpdatePreview.md) exercises a unique package,
-an ambiguous installation and a project dependency in memory. Confirming only
-changes the status message. No approval is saved and no installer can run.
+[Debug simulation](tests/UpdateExecution.md) rechecks a confirmed target, runs
+a fake process and rescans the fixture. Inventory resets on restart. The last
+20 simulated attempts appear in Updates. SQLite retains history separately in
+`%LOCALAPPDATA%\SDKChecker\simulation.db` unless `SDKCHECKER_SIMULATION_DB`
+specifies a test database. History grants no approval. Raw process output and
+exception text are discarded. No installer can run. The [disposable Windows
+validation plan](tests/DisposableWinGetValidation.md) remains pending.
 
 ## Projects
 
