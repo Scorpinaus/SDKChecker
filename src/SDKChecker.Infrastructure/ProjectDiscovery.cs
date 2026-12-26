@@ -2,6 +2,7 @@ using System.Diagnostics;
 using SDKChecker.Core;
 using SDKChecker.Infrastructure.DotNet;
 using SDKChecker.Infrastructure.Node;
+using SDKChecker.Infrastructure.Python;
 
 namespace SDKChecker.Infrastructure;
 
@@ -30,7 +31,7 @@ public sealed class ProjectDiscovery : IProjectDiscovery
         path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar,
             StringComparison.OrdinalIgnoreCase);
 
-    private static bool Manifest(string path) =>
+    private static bool Manifest(string path) => PythonProjects.IsMarker(path) ||
         Paths.Equals(Path.GetFileName(path), "package.json") ||
         Path.GetExtension(path).ToLowerInvariant() is ".csproj" or ".fsproj" or ".vbproj";
 
@@ -41,6 +42,9 @@ public sealed class ProjectDiscovery : IProjectDiscovery
     {
         for (var directory = new DirectoryInfo(path); directory != null; directory = directory.Parent)
         {
+            if ((Paths.Equals(directory.Name, ".venv") || Paths.Equals(directory.Name, "venv")) &&
+                File.Exists(Path.Combine(directory.FullName, "pyvenv.cfg")))
+                throw new IOException("Virtual environment excluded.");
             if (Paths.Equals(directory.Name.TrimEnd(' ', '.'), "node_modules"))
                 throw new IOException("Dependency tree excluded.");
             if ((File.GetAttributes(directory.FullName) & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0)
@@ -57,6 +61,7 @@ public sealed class ProjectDiscovery : IProjectDiscovery
         var excluded = settings.Exclusions.Select(Normalize).ToArray();
         var pins = settings.Pins.Select(Normalize).ToHashSet(Paths);
         var found = new Dictionary<string, ProjectManifest>(Paths);
+        var locks = new List<string>();
         var node = new NodeReader(token);
         var yaml = new HashSet<string>(Paths);
         var typescript = new HashSet<string>(Paths);
@@ -78,7 +83,13 @@ public sealed class ProjectDiscovery : IProjectDiscovery
             try
             {
                 if (!Manifest(file)) throw new IOException("Unsupported project extension.");
-                if (Paths.Equals(Path.GetFileName(file), "package.json"))
+                if (PythonProjects.IsMarker(file))
+                {
+                    if ((File.GetAttributes(file) & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0)
+                        throw new IOException("Linked or offline project.");
+                    found.Add(file, new(file, [], null, null));
+                }
+                else if (Paths.Equals(Path.GetFileName(file), "package.json"))
                 {
                     found.Add(file, await node.Read(file, boundary).ConfigureAwait(false));
                     var workspace = Path.Combine(Path.GetDirectoryName(file)!, "pnpm-workspace.yaml");
@@ -124,7 +135,11 @@ public sealed class ProjectDiscovery : IProjectDiscovery
                                  (entry.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) == 0)
                             typescript.Add(directory);
                         else if (Paths.Equals(entry.Name, "pnpm-workspace.yaml")) yaml.Add(entry.FullName);
-                        else if (Manifest(entry.Name))
+                        else if (entry.Name.ToLowerInvariant() is "package-lock.json" or "packages.lock.json" or "requirements-lock.txt"
+                                 && !Excluded(entry.FullName) &&
+                                 (entry.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) == 0)
+                            locks.Add(entry.FullName);
+                        else if (Manifest(entry.Name) && !Excluded(entry.FullName))
                         {
                             if ((entry.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0)
                                 Skip(entry.FullName, "Linked or offline project");
@@ -154,18 +169,48 @@ public sealed class ProjectDiscovery : IProjectDiscovery
             if (found.TryGetValue(file, out var p) && p.Node is { } details)
                 found[file] = p with { Node = details with { Language = "TypeScript (source file)" } };
         }
+        var folders = found.Values.ToLookup(p => Path.GetDirectoryName(p.ProjectPath)!, Paths);
+        var dotNetCounts = folders.ToDictionary(g => g.Key,
+            g => g.Count(p => p.Node == null && !PythonProjects.IsMarker(p.ProjectPath)), Paths);
+        foreach (var path in locks)
+        {
+            token.ThrowIfCancellationRequested();
+            var directory = Path.GetDirectoryName(path)!;
+            var neighbors = folders[directory];
+            switch (Path.GetFileName(path).ToLowerInvariant())
+            {
+                case "package-lock.json" when !neighbors.Any(p => p.Node != null):
+                    found[path] = new(path, [], null, null) { Node = new("JavaScript (lock only)", [], "npm", ["package-lock.json"], [], []) };
+                    break;
+                case "requirements-lock.txt" when !neighbors.Any(p => PythonProjects.IsMarker(p.ProjectPath)):
+                    found[path] = new(path, [], null, null) { Python = new([], []) };
+                    break;
+                case "packages.lock.json" when dotNetCounts.GetValueOrDefault(directory) == 0:
+                    found[path] = new(path, [], null, null);
+                    break;
+            }
+        }
+        var local = PythonProjects.Resolve(found, pins, Excluded, token);
         await NodeWorkspaces.Resolve(found, yaml, skipped, token).ConfigureAwait(false);
+        progress.Report($"Inspecting dependencies for {found.Count} projects…");
+        foreach (var (path, project) in found)
+        {
+            var shared = dotNetCounts.GetValueOrDefault(Path.GetDirectoryName(path)!) > 1;
+            found[path] = project with { Dependencies = new DependencyReader(project, Excluded, token).Read(shared) };
+        }
         var stale = new List<ProjectResult>();
         foreach (var result in previous)
         {
             token.ThrowIfCancellationRequested();
             var path = result.Project.ProjectPath;
-            if (found.ContainsKey(path)) continue;
+            if (found.ContainsKey(path) || (result.Project.Python != null &&
+                found.ContainsKey(Path.Combine(Path.GetDirectoryName(path)!,
+                    Paths.Equals(Path.GetFileName(path), "pyproject.toml") ? "requirements.txt" : "pyproject.toml")))) continue;
             // Only drop a missing project when its location was actually searched.
             if (pins.Contains(path) || !roots.Any(r => Within(path, r)) || HasSkippedAncestor(path, unscanned))
                 stale.Add(result with { Stale = true });
         }
-        return new(found.Values.ToArray(), stale, skipped);
+        return new(found.Values.ToArray(), stale, skipped) { LocalInstallations = local };
     }
 
     private static bool HasSkippedAncestor(string path, HashSet<string> skipped)

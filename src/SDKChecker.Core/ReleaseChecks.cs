@@ -1,0 +1,120 @@
+using System.Text.RegularExpressions;
+
+namespace SDKChecker.Core;
+
+public sealed record ReleaseKey(string Source, string Name, string Channel = "stable");
+public sealed record ReleaseCache(ReleaseKey Key, IReadOnlyList<string> Versions, DateTimeOffset CheckedAt);
+public sealed record UpdateRow(ReleaseKey Key, string Location, string? Installed, string? Rule,
+    VersionVerdict Verdict, string Origin, DateTimeOffset? CheckedAt);
+public sealed record ReleaseReport(IReadOnlyList<ReleaseCache> Cache, IReadOnlyList<UpdateRow> Rows);
+
+public interface IReleaseSource
+{
+    Task<IReadOnlyList<string>> FetchAsync(ReleaseKey key, CancellationToken token);
+}
+
+public sealed class ReleaseChecks(IReleaseSource source)
+{
+    public async Task<ReleaseReport> CheckAsync(ScanSettings settings, IReadOnlyList<InstallationObservation> observations,
+        IReadOnlyList<ProjectResult> projects, ReleaseReport? previous, CancellationToken token)
+    {
+        var cache = previous?.Cache.ToDictionary(c => c.Key) ?? [];
+        var origins = new Dictionary<ReleaseKey, string>();
+        var rows = new List<UpdateRow>();
+        var approved = settings.PublicPackages.Split(',', StringSplitOptions.TrimEntries)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        async Task Add(ReleaseKey key, string location, string? installed, string? rule, bool permitted,
+            Func<string, bool?>? constraint = null)
+        {
+            token.ThrowIfCancellationRequested();
+            cache.TryGetValue(key, out var entry);
+            var origin = permitted ? "Disabled" : "Private or unapproved";
+            if (!permitted) entry = null;
+            else if (settings.OnlineChecks && !origins.TryGetValue(key, out origin))
+            {
+                origin = "Unavailable";
+                try
+                {
+                    var versions = await source.FetchAsync(key, token);
+                    token.ThrowIfCancellationRequested();
+                    if (ReleaseRules.Compare(key.Source, null, null, versions).LatestStable != null)
+                    {
+                        cache[key] = entry = new(key, versions, DateTimeOffset.UtcNow);
+                        origin = "Online";
+                    }
+                }
+                catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException)
+                {
+                    token.ThrowIfCancellationRequested();
+                    origin = "Offline";
+                }
+                origins.Add(key, origin);
+            }
+            if (entry != null && origin != "Online") origin += " · cached";
+            rows.Add(new(key, location, installed, rule,
+                ReleaseRules.Compare(key.Source, installed, rule, entry?.Versions ?? [], constraint),
+                origin, entry?.CheckedAt));
+        }
+
+        var links = projects.Where(p => !p.Stale && p.Match.Link != null)
+            .ToLookup(p => p.Match.Link!.InstallationId, p => p.Project);
+        foreach (var item in Inventory.FromObservations(observations))
+        {
+            var id = item.Id.TechnologyId;
+            if (id is not ("dotnet-sdk" or "dotnet-runtime" or "nodejs" or "python")) continue;
+            var versions = item.Evidence.Select(e => e.Version).Distinct().ToArray();
+            var location = item.Id.CanonicalLocation;
+            var name = id == "dotnet-runtime" ? item.Evidence[0].ComponentName ?? id : id;
+            var current = versions.Length == 1 ? versions[0] : null;
+            var linked = links[item.Id].ToArray();
+            if (id == "nodejs" && linked.Length > 0)
+            {
+                foreach (var project in linked)
+                {
+                    var rules = project.Node!.Requirements.Select(r => r.Rule).ToArray();
+                    await Add(new(id, id), location + "\n" + project.ProjectPath, current, string.Join(" & ", rules),
+                        true, v => AllRules(rules.Select(r => ReleaseRules.Allowed(id, r, v))));
+                }
+            }
+            else if (id == "dotnet-sdk" && linked.Length > 0)
+            {
+                foreach (var project in linked)
+                {
+                    var sdk = project.Sdk!;
+                    await Add(new(id, id), location + "\n" + project.ProjectPath, current,
+                        $"{sdk.Version} · {sdk.RollForward ?? "patch"}", true, v =>
+                        {
+                            var match = DotNetSdkMatcher.Match(project, item.Id.EnvironmentId,
+                                [item.Evidence[0] with { Version = v }], token);
+                            return match.Status == SdkMatchStatus.Unsupported ? null : match.Link != null;
+                        });
+                }
+            }
+            else
+                await Add(new(id, id), name + " · " + location, current, null, true);
+        }
+
+        foreach (var result in projects.Where(p => !p.Stale))
+        {
+            var project = result.Project;
+            var ecosystem = project.Node != null ? "npm" : project.Python != null ? "pypi" : "nuget";
+            foreach (var package in project.Dependencies?.Packages ?? [])
+            {
+                var name = package.Name.ToLowerInvariant();
+                var permitted = approved.Contains($"{ecosystem}:{name}") &&
+                    Regex.IsMatch(name, @"\A[a-z0-9][a-z0-9._-]{0,213}\z") &&
+                    !package.Private && package.Declared is { } declaration &&
+                    !declaration.Contains("external or unsupported", StringComparison.Ordinal);
+                await Add(new(ecosystem, name), project.ProjectPath, package.Observed, package.Declared, permitted);
+            }
+        }
+        return new(cache.Values.ToArray(), rows);
+    }
+
+    private static bool? AllRules(IEnumerable<bool?> rules)
+    {
+        var values = rules.ToArray();
+        return values.Contains(null) ? null : values.All(v => v == true);
+    }
+}

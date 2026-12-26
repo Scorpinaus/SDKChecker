@@ -14,12 +14,12 @@ dotnet test SDKChecker.slnx --no-build
 ```
 
 Run `dotnet run --project src/SDKChecker.Desktop` to open the desktop shell.
-Use Ctrl+Tab and Ctrl+Shift+Tab to cycle through the four tabs.
+Use Ctrl+Tab and Ctrl+Shift+Tab to cycle through the six tabs.
 Review Settings before pressing F5. On a fresh installation Refresh includes
 all ready fixed drives. Startup only restores saved data. Clear roots turns
 off fixed drives and removes custom roots while retaining exclusions and pins.
 Use Add folder for individual roots, including removable and network drives.
-Pin individual package.json or .NET project files in Projects or Settings. Save settings or
+Pin individual pyproject.toml, requirements.txt, package.json or .NET project files in Projects or Settings. Save settings or
 press Refresh to remember those choices. Esc cancels a scan.
 
 Discovery walks nested folders, deduplicates full Windows paths ignoring case,
@@ -30,6 +30,66 @@ the roots uses its own directory. No project code runs. See Dashboard for
 skipped locations. Unscanned projects retain their historical evidence as
 stale entries. Only freshly matched projects appear under Installed.
 See the [desktop verification guide](tests/Desktop.md) for isolated fixtures.
+
+## Dependencies
+
+Refresh a selected folder and open Dependencies. Filter by project path, package,
+framework or status. Each card belongs to one project. A dash means no evidence
+for that field. Older snapshots need a refresh. Stale cards retain historical data.
+See the [WI-011 manual checks](tests/Dependencies.md) for isolated examples.
+
+- **Declared** comes from literal PackageReference versions, package.json dependency,
+  development, peer and optional entries, requirements.txt or simple quoted arrays
+  under pyproject.toml [project]. No imports, build evaluation or requirement includes.
+- **Locked** comes from packages.lock.json, top-level npm package-lock.json or
+  npm-shrinkwrap.json entries and exact requirements-lock.txt pins. Folder discovery
+  also recognizes standalone packages.lock.json, package-lock.json and requirements-lock.txt.
+  A shared .NET folder uses project-specific lockfiles. Restore selections from
+  obj/project.assets.json appear in evidence. No shared NuGet cache is searched.
+- **Observed** means matching package metadata in a project-local .nuget/packages
+  path for a restore selection, node_modules package.json, or one adjacent Windows
+  .venv or venv Lib/site-packages distribution METADATA. This cannot prove a working
+  installation or which version actually runs.
+- **Missing** applies to local absence only. It needs a sole configured project cache,
+  a required non-workspace npm dependency absent from an existing local tree, or
+  a required Python distribution absent from a readable local metadata listing.
+  **Unverified** includes lock-only data without installation evidence.
+  **Conflicting** flags differing selections or observations and supported constraint
+  mismatches. Checks cover simple numeric Python comparisons, NuGet minimums and
+  bracketed exact pins, and supported npm semantic ranges. Multiple .NET target
+  selections are aggregated without a cross-target conflict verdict.
+
+Framework hints include .NET targets, framework references, WPF, Windows Forms,
+the Web SDK and selected package names. Analysis is intentionally local. No
+hoisting resolution, Yarn or pnpm lock parsing, full TOML or PEP 508 grammar,
+or dynamic versions. Metadata reads skip links,
+offline entries and exclusions, with an 8 MB file and 4,096 package limit per project.
+
+## Updates
+
+Online checks default to off. In Settings, enable **Check stable releases online on Refresh**
+to query official tool feeds for detected .NET SDKs and runtimes, Node.js and Python.
+For dependencies, explicitly approve public identifiers, for example
+`nuget:xunit, npm:react, pypi:flask`. Use the normalized Python name. This approval applies
+across projects. Leave any name also used privately off the list. Scoped npm packages,
+local or external npm references, observed private npm packages and undeclared packages
+are skipped. No manifest, path, installed version or constraint is sent. Only manual
+Refresh performs lookups. Save settings and startup stay local.
+
+**Updates** compares observations with the latest stable release and the highest stable
+version allowed by supported rules. Incompatible means the observation or newest stable
+release violates a rule. A compatible update may still exist. Prerelease observations
+are labeled separately. Missing observations, unsupported rules and versions ahead of the
+feed leave status unknown. Locks alone never supply the observed version. Disabled or failed
+checks reuse available metadata with its original successful check time. Results are advisory.
+
+NuGet supports numeric minimums, exact pins and intervals, npm uses semantic ranges,
+and PyPI supports numeric comparisons and compatible release clauses. Linked SDK and
+Node.js installations use discovered rules. The .NET index exposes channel heads only,
+so an older SDK feature band may have no visible candidate. Runtime comparisons use
+the .NET runtime channel version. Python interpreter comparisons use the official
+downloads list. No interpreter, platform, ABI or dependency graph compatibility is inferred.
+See [WI-012 fixtures and Windows review](tests/Versions.md).
 
 ## Projects
 
@@ -63,6 +123,22 @@ produce a mismatch in the comparison script. Discovery reads architecture from
 the host executable and resolves version directories through Windows file handles.
 Missing hosts, failed commands and invalid listings raise exceptions. Discard
 incomplete results on failure or cancellation.
+
+## Python
+
+See the [Windows review with offline fixtures](tests/Python.md). Refresh reads registered Python
+installations (PEP 514), drive-qualified process PATH entries and VIRTUAL_ENV. Only the first
+existing python.exe on that PATH can be marked active. An unrecognized launcher can shadow
+later entries. VIRTUAL_ENV alone is a hint. System versions come from Python PE resources.
+Virtual environments use pyvenv.cfg version or numeric version_info and a Windows executable
+in Scripts. These are metadata observations. SDKChecker never launches Python or tests imports.
+
+A pyproject.toml or requirements.txt marks a possible project. A pin takes precedence, then
+pyproject.toml. Adjacent .venv and venv folders are inspected separately.
+Only one usable local environment with no competing issues gives an
+inferred link. Exclusions limit project discovery independently of global PATH and registry probes.
+No requires-python resolution, launcher expansion, Conda discovery or
+verification of the base interpreter is performed. Metadata may be stale or self-reported.
 
 ## Node.js and JavaScript
 

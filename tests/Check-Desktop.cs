@@ -15,7 +15,7 @@ try
     var progress = new Progress<string>(Console.WriteLine);
     var scan = Open();
     var initial = await scan.RefreshAsync(ScanSettings.InventoryOnly, progress, default);
-    foreach (var item in Inventory.FromObservations(initial.Observations).Where(i => i.Id.TechnologyId == "nodejs"))
+    foreach (var item in Inventory.FromObservations(initial.Observations).Where(i => i.Id.TechnologyId is "nodejs" or "python"))
         Console.WriteLine($"{item.Evidence[0].Version} {item.Evidence[0].Architecture} {item.Id.CanonicalLocation} · {string.Join(", ", item.Evidence.Select(e => e.Source))}");
     var sdk = initial.Observations.First(r => r.Id.TechnologyId == "dotnet-sdk");
     Console.WriteLine($"{Inventory.FromObservations(initial.Observations).Count} installations");

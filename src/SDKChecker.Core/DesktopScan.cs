@@ -3,6 +3,8 @@ namespace SDKChecker.Core;
 public sealed record ScanSettings(bool AllFixed, IReadOnlyList<string> Roots,
     IReadOnlyList<string> Exclusions, IReadOnlyList<string> Pins)
 {
+    public bool OnlineChecks { get; init; }
+    public string PublicPackages { get; init; } = "";
     public static ScanSettings InventoryOnly { get; } = new(false, [], [], []);
     public static ScanSettings ForFolder(string folder) => new(false, [folder], [], []);
 }
@@ -14,7 +16,10 @@ public interface IScanSettingsStore
 }
 
 public sealed record DiscoveryResults(IReadOnlyList<ProjectManifest> Projects,
-    IReadOnlyList<ProjectResult> Stale, IReadOnlyList<string> Skipped);
+    IReadOnlyList<ProjectResult> Stale, IReadOnlyList<string> Skipped)
+{
+    public IReadOnlyList<InstallationObservation> LocalInstallations { get; init; } = [];
+}
 
 public interface IProjectDiscovery
 {
@@ -28,7 +33,8 @@ public interface IDesktopScan
     Task<ScanSnapshot> RefreshAsync(ScanSettings settings, IProgress<string> progress, CancellationToken token);
 }
 
-public sealed class DesktopScan(TechnologyRegistry registry, IProjectDiscovery projects, IDesktopScanStore store)
+public sealed class DesktopScan(TechnologyRegistry registry, IProjectDiscovery projects, IDesktopScanStore store,
+    ReleaseChecks? checks = null)
     : IDesktopScan
 {
     private const string EnvironmentId = "windows";
@@ -67,23 +73,31 @@ public sealed class DesktopScan(TechnologyRegistry registry, IProjectDiscovery p
 
         var previous = await RestoreAsync(token);
         var found = await projects.DiscoverAsync(settings, previous?.Desktop?.Projects ?? [], progress, token);
+        observations.AddRange(found.LocalInstallations);
         progress.Report($"Matching {found.Projects.Count} projects…");
         var results = new List<ProjectResult>();
         foreach (var project in found.Projects)
         {
             token.ThrowIfCancellationRequested();
-            results.Add(new(project, project.Node == null
-                ? DotNetSdkMatcher.Match(project, EnvironmentId, observations, token)
-                : NodeMatcher.Match(project, EnvironmentId, observations, token)));
+            results.Add(new(project, project switch
+            {
+                { Python: { } python } => python.Match(project.ProjectPath),
+                { Node: not null } => NodeMatcher.Match(project, EnvironmentId, observations, token),
+                _ => DotNetSdkMatcher.Match(project, EnvironmentId, observations, token)
+            }));
         }
         // Retain historical evidence, but never link stale projects to today's inventory.
         var links = results.Select(r => r.Match.Link).OfType<ProjectLink>().ToArray();
         results.AddRange(found.Stale);
         token.ThrowIfCancellationRequested();
+        if (settings.OnlineChecks) progress.Report("Checking stable releases…");
+        var releases = checks == null ? previous?.Desktop?.Releases :
+            await checks.CheckAsync(settings, observations, results, previous?.Desktop?.Releases, token);
+        token.ThrowIfCancellationRequested();
         progress.Report("Saving results…");
         var snapshot = new ScanSnapshot("desktop:workspace", started, DateTimeOffset.UtcNow, observations, links)
         {
-            Desktop = new(null, results) { Settings = settings, Skipped = [.. warnings, .. found.Skipped] }
+            Desktop = new(null, results) { Releases = releases, Settings = settings, Skipped = [.. warnings, .. found.Skipped] }
         };
         if (!await store.SaveAsync(snapshot, ScanStatus.Successful, token))
             throw new InvalidOperationException("The scan could not be saved.");

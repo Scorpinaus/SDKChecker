@@ -18,6 +18,16 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged
     public ScanView Results { get; private set; } = new(null);
     public bool Busy => active != null;
     public bool CanEdit => !Busy;
+    public bool OnlineChecks
+    {
+        get => settings.OnlineChecks;
+        set { if (!Busy && value != OnlineChecks) Select(settings with { OnlineChecks = value }); }
+    }
+    public string PublicPackages
+    {
+        get => settings.PublicPackages;
+        set { if (!Busy && value != PublicPackages) Select(settings with { PublicPackages = value }); }
+    }
     public bool AllFixed
     {
         get => settings.AllFixed;
@@ -83,6 +93,8 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged
         settings = value;
         Status = "Selection changed. Save or refresh to remember it.";
         Changed(nameof(AllFixed));
+        Changed(nameof(OnlineChecks));
+        Changed(nameof(PublicPackages));
         Changed(nameof(Locations));
         Changed(nameof(Scope));
     }

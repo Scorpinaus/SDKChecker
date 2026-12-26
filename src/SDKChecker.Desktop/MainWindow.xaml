@@ -5,6 +5,8 @@
         FocusManager.FocusedElement="{Binding ElementName=Dashboard}">
     <Window.Resources>
         <Style TargetType="TabItem" BasedOn="{StaticResource {x:Type TabItem}}">
+            <Setter Property="Padding" Value="3,4"/>
+            <Setter Property="FontSize" Value="12"/>
             <Setter Property="FocusVisualStyle">
                 <Setter.Value>
                     <Style TargetType="Control">
@@ -29,12 +31,11 @@
             <Setter Property="FontSize" Value="19"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="TextWrapping" Value="Wrap"/>
-            <Setter Property="Margin" Value="4,10"/>
+            <Setter Property="Margin" Value="4,5"/>
         </Style>
         <Style x:Key="Cards" TargetType="ListBox" BasedOn="{StaticResource {x:Type ListBox}}">
             <Setter Property="VirtualizingPanel.ScrollUnit" Value="Pixel"/>
             <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
-            <Setter Property="VirtualizingPanel.ScrollUnit" Value="Pixel"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
@@ -58,21 +59,28 @@
         <KeyBinding Key="F5" Command="{Binding Refresh}"/>
         <KeyBinding Key="Escape" Command="{Binding Cancel}"/>
     </Window.InputBindings>
-    <DockPanel Margin="16,10">
+    <DockPanel Margin="10,6">
         <WrapPanel DockPanel.Dock="Top">
             <Button Content="Add _folder…" Command="{Binding ChooseFolder}" ToolTip="Select a project folder"/>
             <Button Content="Clear roots" Command="{Binding ClearFolder}" Margin="6,0,16,0"/>
             <Button Content="_Refresh" Command="{Binding Refresh}" ToolTip="Refresh (F5)" Margin="0,0,6,0"/>
             <Button Content="Cancel" Command="{Binding Cancel}" ToolTip="Cancel (Esc)"/>
         </WrapPanel>
-        <TextBlock DockPanel.Dock="Top" Text="{Binding Scope}"
-                   TextTrimming="CharacterEllipsis" ToolTip="{Binding Scope}" Margin="2,6,2,10"/>
+
         <ProgressBar DockPanel.Dock="Bottom" Height="4" IsIndeterminate="{Binding Busy}"
                      Visibility="{Binding Busy, Converter={StaticResource VisibleIf}}"/>
-        <ScrollViewer DockPanel.Dock="Bottom" MaxHeight="58" VerticalScrollBarVisibility="Auto" Margin="0,6">
-            <TextBlock Text="{Binding Status}" TextWrapping="Wrap" Foreground="#87E5FF"
-                       AutomationProperties.LiveSetting="Polite"/>
-        </ScrollViewer>
+        <Grid DockPanel.Dock="Bottom" Margin="0,4">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="3*"/>
+                <ColumnDefinition Width="2*"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="1" Text="{Binding Scope}" TextTrimming="CharacterEllipsis"
+                       ToolTip="{Binding Scope}" Margin="6,0,0,0" HorizontalAlignment="Right"/>
+            <ScrollViewer MaxHeight="58" VerticalScrollBarVisibility="Auto">
+                <TextBlock Text="{Binding Status}" TextWrapping="Wrap" Foreground="#87E5FF"
+                           AutomationProperties.LiveSetting="Polite"/>
+            </ScrollViewer>
+        </Grid>
         <TabControl AutomationProperties.Name="Workspace" SelectedIndex="0">
             <TabItem Header="Dashboard" x:Name="Dashboard">
                 <DockPanel>
@@ -99,6 +107,23 @@
                     <ListBox Style="{StaticResource Cards}" ItemsSource="{Binding Results.Projects}" AutomationProperties.Name="Projects"/>
                 </DockPanel>
             </TabItem>
+            <TabItem Header="Dependencies">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" Text="{Binding Results.DependenciesHeading}" Style="{StaticResource Heading}"/>
+                    <DockPanel DockPanel.Dock="Top" Margin="4,0,4,4">
+                        <Label Content="F_ilter" Target="{Binding ElementName=DependencySearch}"/>
+                        <TextBox x:Name="DependencySearch" Text="{Binding Results.DependencyFilter, UpdateSourceTrigger=PropertyChanged, Delay=180}"
+                                 AutomationProperties.Name="Filter by package, project or status" ToolTip="Package, project or status"/>
+                    </DockPanel>
+                    <ListBox Style="{StaticResource Cards}" ItemsSource="{Binding Results.FilteredDependencies}" AutomationProperties.Name="Project dependencies"/>
+                </DockPanel>
+            </TabItem>
+            <TabItem Header="Updates">
+                <DockPanel Margin="6">
+                    <TextBlock DockPanel.Dock="Top" Text="{Binding Results.UpdatesHeading}" Style="{StaticResource Heading}"/>
+                    <ListBox Style="{StaticResource Cards}" ItemsSource="{Binding Results.Updates}" AutomationProperties.Name="Stable release comparisons"/>
+                </DockPanel>
+            </TabItem>
             <TabItem Header="Settings">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="6" IsEnabled="{Binding CanEdit}">
@@ -112,6 +137,10 @@
                             <Button Content="Pin project…" Command="{Binding Pin}" Margin="0,0,6,6"/>
                             <Button Content="Save settings" Command="{Binding Save}" Margin="0,0,6,6"/>
                         </WrapPanel>
+                        <TextBlock Text="Version checks" Style="{StaticResource Heading}"/>
+                        <CheckBox Content="Check stable releases online on Refresh" IsChecked="{Binding OnlineChecks}"/>
+                        <TextBlock TextWrapping="Wrap" Margin="0,6" Text="Contacts official tool feeds and registries for approved public packages only. Enter comma-separated IDs such as nuget:xunit, npm:react, pypi:flask. Never include private names."/>
+                        <TextBox AutomationProperties.Name="Approved public packages" Text="{Binding PublicPackages, UpdateSourceTrigger=PropertyChanged}" MaxLength="1024"/>
                         <ItemsControl ItemsSource="{Binding Locations}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>

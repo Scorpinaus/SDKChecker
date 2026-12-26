@@ -10,10 +10,12 @@ public static class DotNetDiscovery
 {
     [SupportedOSPlatform("windows")]
     public static TechnologyRegistry CreateRegistry() =>
-        CreateRegistry(WindowsHosts.Find, new DotNetProcess(), WindowsHosts.CanonicalPath, Node.NodeDetector.Windows());
+        CreateRegistry(WindowsHosts.Find, new DotNetProcess(), WindowsHosts.CanonicalPath, Node.NodeDetector.Windows(),
+            Python.PythonDetector.Windows());
 
     internal static TechnologyRegistry CreateRegistry(
-        Func<IEnumerable<DotNetHost>> findHosts, IDotNetProcess process, Func<string, string> canonicalize, IInstallationDetector? node = null)
+        Func<IEnumerable<DotNetHost>> findHosts, IDotNetProcess process, Func<string, string> canonicalize, IInstallationDetector? node = null,
+        IInstallationDetector? python = null)
     {
         return new TechnologyRegistry(TechnologyRegistry.BuiltIn.Entries.Select(entry => entry.Id switch
         {
@@ -21,6 +23,7 @@ public static class DotNetDiscovery
             {
                 Detector = new Detector(entry.Id, findHosts, process, canonicalize)
             },
+            "python" => entry with { Detector = python },
             "nodejs" => entry with { Detector = node },
             _ => entry
         }));

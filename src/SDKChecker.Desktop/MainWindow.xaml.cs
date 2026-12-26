@@ -13,7 +13,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         var store = new SqliteScanStore();
-        var scan = new DesktopScan(DotNetDiscovery.CreateRegistry(), new ProjectDiscovery(), store);
+        var scan = new DesktopScan(DotNetDiscovery.CreateRegistry(), new ProjectDiscovery(), store, new ReleaseChecks(new ReleaseSource()));
         var workspace = new WorkspaceViewModel(scan, store, PickFolder, PickProject);
         DataContext = workspace;
         Loaded += async (_, _) => await workspace.RestoreAsync();
@@ -22,7 +22,7 @@ public partial class MainWindow : Window
 
     private string? PickProject()
     {
-        var dialog = new OpenFileDialog { Title = "Pin a project", Filter = "Project manifests|*.csproj;*.fsproj;*.vbproj;package.json" };
+        var dialog = new OpenFileDialog { Title = "Pin a project", Filter = "Project manifests|*.csproj;*.fsproj;*.vbproj;package.json;pyproject.toml;requirements.txt" };
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }
 

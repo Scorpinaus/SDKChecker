@@ -16,6 +16,7 @@ public sealed record ScanSnapshot(
 
 public sealed record DesktopResults(string? Folder, IReadOnlyList<ProjectResult> Projects)
 {
+    public ReleaseReport? Releases { get; init; }
     public ScanSettings? Settings { get; init; }
     public IReadOnlyList<string> Skipped { get; init; } = [];
 }

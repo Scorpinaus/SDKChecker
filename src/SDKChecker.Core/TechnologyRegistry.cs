@@ -54,18 +54,25 @@ public sealed class TechnologyRegistry
 
     public static TechnologyRegistry BuiltIn { get; } = new([
         new Technology(
+            Id: "python",
+            DisplayName: "Python",
+            Aliases: ["python3", "cpython"],
+            DiscoveryHints: ["python.exe", "PATH", "VIRTUAL_ENV", "pyvenv.cfg", "PEP 514"],
+            ProjectMarkers: ["pyproject.toml", "requirements.txt", "requirements-lock.txt"],
+            Capabilities: TechnologyCapabilities.InstallationDiscovery | TechnologyCapabilities.ProjectRecognition),
+        new Technology(
             Id: "nodejs",
             DisplayName: "Node.js",
             Aliases: ["node", "node.js"],
             DiscoveryHints: ["node.exe", "NVM_HOME", "NVM_SYMLINK", "PATH"],
-            ProjectMarkers: ["package.json", ".nvmrc", ".node-version", "pnpm-workspace.yaml"],
+            ProjectMarkers: ["package.json", "package-lock.json", ".nvmrc", ".node-version", "pnpm-workspace.yaml"],
             Capabilities: TechnologyCapabilities.InstallationDiscovery | TechnologyCapabilities.ProjectRecognition),
         new Technology(
             Id: "dotnet-sdk",
             DisplayName: ".NET SDK",
             Aliases: ["dotnet"],
             DiscoveryHints: ["dotnet"],
-            ProjectMarkers: ["global.json", "*.csproj", "*.fsproj", "*.vbproj"],
+            ProjectMarkers: ["global.json", "*.csproj", "*.fsproj", "*.vbproj", "packages.lock.json"],
             Capabilities: TechnologyCapabilities.InstallationDiscovery | TechnologyCapabilities.ProjectRecognition),
         new Technology(
             Id: "dotnet-runtime",

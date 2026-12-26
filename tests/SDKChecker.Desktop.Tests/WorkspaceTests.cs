@@ -6,6 +6,64 @@ namespace SDKChecker.Desktop.Tests;
 public class WorkspaceTests
 {
     [Fact]
+    public void UpdateCardShowsEvidenceAndOriginalCheckTime()
+    {
+        var stamp = DateTimeOffset.Parse("2026-01-01T01:02:03Z");
+        var row = new UpdateRow(new("npm", "react"), "app/package.json", "1.0.0", "^1",
+            new(VersionStatus.Incompatible, "2.0.0", "1.2.0"), "Offline · cached", stamp);
+        var view = new ScanView(new("desktop", default, stamp.AddDays(2), [], [])
+            { Desktop = new(null, []) { Releases = new([], [row]) } });
+        var card = Assert.Single(view.Updates);
+        Assert.Equal("Incompatible · npm · react", card.Title);
+        Assert.Contains("Observed 1.0.0 · Latest stable 2.0.0 · Compatible 1.2.0", card.Details);
+        Assert.Contains($"Offline · cached · {stamp.ToLocalTime():yyyy-MM-dd HH:mm:ss zzz}", card.Details);
+        Assert.Contains("app/package.json", card.Details);
+    }
+
+    [Fact]
+    public void DependenciesFilterByOwnerOrStatusAndKeepStaleFrameworkEvidence()
+    {
+        var project = new ProjectManifest("client/package.json", [], null, null)
+        {
+            Node = new("TypeScript", [], "npm", [], [], []),
+            Dependencies = new([], [new("react", "^18", "18.1.0", "18.2.0", DependencyStatus.Conflicting, true, "node_modules")], [])
+        };
+        var match = NodeMatcher.Match(project, "windows", [], default);
+        var view = new ScanView(new("desktop", default, default, [], [])
+        {
+            Desktop = new(null, [new(project, match) { Stale = true }, new(project with { ProjectPath = "other/package.json", Dependencies = null }, match)])
+        });
+        view.DependencyFilter = "CLIENT";
+        var card = Assert.Single(view.FilteredDependencies);
+        Assert.Contains("Stale · Conflicting · react · Framework", card.Title);
+        Assert.Contains("Declared  ^18     Locked  18.1.0     Observed  18.2.0", card.Details);
+        view.DependencyFilter = "conflicting";
+        Assert.Equal(card, Assert.Single(view.FilteredDependencies));
+        view.DependencyFilter = "";
+        Assert.Equal(2, view.FilteredDependencies.Count);
+    }
+
+    [Fact]
+    public void PythonCardsDistinguishLocalEvidenceAndWarnings()
+    {
+        var row = new InstallationObservation(new("windows", "python", "Scripts/python.exe"), "3.11", "alias", "Active on PATH");
+        var python = new PythonProject([row.Id], []);
+        var match = python.Match("pyproject.toml");
+        var project = new ProjectManifest("pyproject.toml", [], null, null) { Python = python };
+        var broken = new PythonProject([], ["Missing interpreter"]);
+        var view = new ScanView(new("desktop", default, default, [row], [match.Link!])
+        {
+            Desktop = new(null, [new(project, match), new(project with { Python = broken }, broken.Match("other"))])
+        });
+        Assert.Contains("0 runtimes", view.Summary);
+        Assert.Contains("1 Python", view.Summary);
+        Assert.Contains("Active on PATH", Assert.Single(view.Installed).Details);
+        Assert.Contains("Inferred project", view.Installed[0].Details);
+        Assert.Contains("Missing interpreter", Assert.Single(view.Warnings).Details);
+        Assert.Contains("3.11", view.Projects[0].Details);
+    }
+
+    [Fact]
     public void NodeCardsKeepCountsEvidenceAndReverseLinksSeparate()
     {
         var row = new InstallationObservation(new("windows", "nodejs", "node.exe"), "22.4.1", "alias", "Active on PATH")

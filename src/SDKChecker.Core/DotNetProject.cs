@@ -7,6 +7,8 @@ public sealed record SdkRequirement(string? Version, string? RollForward, bool? 
 public record ProjectManifest(string ProjectPath, IReadOnlyList<string> TargetFrameworks,
     string? GlobalJsonPath, SdkRequirement? Sdk, string? ReadError = null, string? UnsupportedRule = null)
 {
+    public PythonProject? Python { get; init; }
+    public DependencyReport? Dependencies { get; init; }
     public NodeProject? Node { get; init; }
 }
 

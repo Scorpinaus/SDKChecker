@@ -42,6 +42,8 @@ try
             var snapshot = await scan.RefreshAsync(scope, new Progress<string>(_ => { }), default);
             var view = await Task.Run(() => new ScanView(snapshot));
             Sample();
+            Console.WriteLine($"Python projects {snapshot.Desktop!.Projects.Count(p => p.Project.Python != null)}, " +
+                $"interpreters {Inventory.FromObservations(snapshot.Observations).Count(i => i.Id.TechnologyId == "python")}");
             Console.WriteLine($"Node projects {snapshot.Desktop!.Projects.Count(p => p.Project.Node != null)}, " +
                 $"members {snapshot.Desktop.Projects.Count(p => p.Project.Node?.Workspaces.Count > 0)}");
             Console.WriteLine($"Projects {view.Projects.Count}, skipped {snapshot.Desktop!.Skipped.Count}, " +
