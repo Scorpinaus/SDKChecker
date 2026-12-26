@@ -12,12 +12,26 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        var store = new SqliteScanStore();
-        var scan = new DesktopScan(DotNetDiscovery.CreateRegistry(), new ProjectDiscovery(), store, new ReleaseChecks(new ReleaseSource()));
-        var workspace = new WorkspaceViewModel(scan, store, PickFolder, PickProject);
+        var workspace = CreateWorkspace();
         DataContext = workspace;
         Loaded += async (_, _) => await workspace.RestoreAsync();
         Closed += (_, _) => workspace.Cancel.Execute(null);
+    }
+
+    private WorkspaceViewModel CreateWorkspace()
+    {
+#if DEBUG
+        if (Environment.GetCommandLineArgs().Contains("--simulate-winget"))
+        {
+            Title = "SDKChecker · WinGet simulation · in memory";
+            var fixture = new UpdateSimulation();
+            return new(fixture, fixture, () => null, () => null,
+                card => new UpdateDialog(card) { Owner = this }.ShowDialog(), fixture.Targets);
+        }
+#endif
+        var store = new SqliteScanStore();
+        var scan = new DesktopScan(DotNetDiscovery.CreateRegistry(), new ProjectDiscovery(), store, new ReleaseChecks(new ReleaseSource()));
+        return new(scan, store, PickFolder, PickProject);
     }
 
     private string? PickProject()

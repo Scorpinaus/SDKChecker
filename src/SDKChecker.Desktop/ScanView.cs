@@ -2,7 +2,11 @@ using SDKChecker.Core;
 
 namespace SDKChecker.Desktop;
 
-public sealed record ResultCard(string Title, string Details);
+public sealed record ResultCard(string Title, string Details)
+{
+    public WinGetTarget? PreviewTarget { get; init; }
+    public bool CanPreview => PreviewTarget != null;
+}
 
 public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
 {
@@ -14,7 +18,7 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
     public IReadOnlyList<ResultCard> Projects { get; }
     public IReadOnlyList<ResultCard> Updates { get; }
     public string UpdatesHeading => Updates.Count == 0 ? "Refresh to compare versions. Online checks are in Settings." :
-        $"Latest stable impact · {Updates.Count} targets · advisory only";
+        $"Latest stable impact · {Updates.Count} targets · no updates will run";
     public IReadOnlyList<ResultCard> Dependencies { get; }
     public string DependenciesHeading => Dependencies.Count == 0 ? "Refresh to inspect project dependencies." :
         $"Local evidence · {FilteredDependencies.Count} of {Dependencies.Count} cards";
@@ -37,7 +41,7 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
     }
     public IReadOnlyList<ResultCard> Warnings { get; }
 
-    public ScanView(ScanSnapshot? snapshot)
+    public ScanView(ScanSnapshot? snapshot, IReadOnlyList<WinGetTarget>? targets = null)
     {
         var inventory = Inventory.FromObservations(snapshot?.Observations ?? []);
         var results = snapshot?.Desktop?.Projects ?? [];
@@ -45,7 +49,8 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
             ? (snapshot?.ProjectLinks ?? []).ToLookup(l => l.InstallationId,
                 l => new ProjectUse(l.ProjectPath, "Inferred", l.Evidence))
             : UpdateImpact.Reverse(results);
-        Updates = UpdateCards(snapshot?.Desktop?.Releases?.Rows ?? [], links).ToArray();
+        Updates = UpdateCards(snapshot?.Desktop?.Releases?.Rows ?? [], links,
+            inventory.ToDictionary(i => i.Id), targets ?? []).ToArray();
         var sdkCount = inventory.Count(i => i.Id.TechnologyId == "dotnet-sdk");
         var versions = inventory.ToDictionary(i => i.Id, i => i.Evidence[0].Version);
         var pythonCount = inventory.Count(i => i.Id.TechnologyId == "python");
@@ -118,7 +123,8 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
             .ToArray();
     }
 
-    private static IEnumerable<ResultCard> UpdateCards(IReadOnlyList<UpdateRow> rows, ILookup<InstallationId, ProjectUse> links)
+    private static IEnumerable<ResultCard> UpdateCards(IReadOnlyList<UpdateRow> rows, ILookup<InstallationId, ProjectUse> links,
+        Dictionary<InstallationId, Installation> inventory, IReadOnlyList<WinGetTarget> targets)
     {
         // Separate private/unchecked rows from public proposals and preserve legacy comparisons.
         foreach (var group in rows.GroupBy(r => (r.Key, r.Target, r.Verdict.LatestStable, r.Origin,
@@ -130,7 +136,12 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
             var uses = first.Target == null ? [] : links[first.Target].ToArray();
             var confidence = uses.Where(u => u.Confidence != "Unresolved")
                 .ToDictionary(u => u.Path, u => u.Confidence, StringComparer.OrdinalIgnoreCase);
-            if (first.Target != null) lines.Add($"{first.Target.EnvironmentId} · {first.Location}");
+            var installation = first.Target == null ? null : inventory.GetValueOrDefault(first.Target);
+            var preview = UpdatePreview.Evaluate(first, installation, targets);
+            if (preview.Target != null && group.Any(r => r.Installed != first.Installed || r.Impact == null))
+                preview = new(null, "Conflicting evidence. Refresh before reviewing this installation.");
+            if (preview.Target != null) lines.Add(preview.Guidance);
+            else if (first.Target != null) lines.Add($"{first.Target.EnvironmentId} · {first.Location}");
             var count = group.Count(r => r.ProjectPath != null);
             if (count > 0) lines.Add($"Affected projects · {count}");
             foreach (var row in group)
@@ -155,7 +166,9 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
             lines.Add($"{first.Origin} · {check}");
             var title = first.Impact == null ? first.Verdict.Status.ToString() :
                 first.Verdict.LatestStable is { } proposed ? $"Impact of {proposed}" : "Impact unknown";
-            yield return new($"{title} · {key.Source} · {key.Name}", string.Join("\n", lines));
+            if (preview.Target == null) lines.Add(preview.Guidance);
+            yield return new($"{title} · {key.Source} · {key.Name}", string.Join("\n", lines))
+                { PreviewTarget = preview.Target };
         }
     }
 

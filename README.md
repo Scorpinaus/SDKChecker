@@ -111,6 +111,14 @@ Interpreter compatibility, unsupported rules and missing metadata remain unknown
 After upgrading from earlier snapshots, refresh to populate impact. See the
 [WI-013 Windows review](tests/Impact.md) for offline fixtures and expected results.
 
+### Update confirmation
+
+The normal workspace supplies no verified WinGet ownership records. Installation
+cards point to manual checks and project packages remain advisory. The
+[WI-014 Debug simulation](tests/UpdatePreview.md) exercises a unique package,
+an ambiguous installation and a project dependency in memory. Confirming only
+changes the status message. No approval is saved and no installer can run.
+
 ## Projects
 
 - [Core](src/SDKChecker.Core) owns platform-independent models and rules.

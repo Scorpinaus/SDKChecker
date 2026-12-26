@@ -17,7 +17,7 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged
     public string Status { get => status; private set { status = value; Changed(nameof(Status)); } }
     public ScanView Results { get; private set; } = new(null);
     public bool Busy => active != null;
-    public bool CanEdit => !Busy;
+    public bool CanEdit => !Busy && !reviewing;
     public bool OnlineChecks
     {
         get => settings.OnlineChecks;
@@ -39,6 +39,7 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged
     public string Scope => (AllFixed ? "All ready fixed drives · " : "") +
         $"{settings.Roots.Count} folders · {settings.Exclusions.Count} exclusions · {settings.Pins.Count} pins";
     public ICommand Refresh { get; }
+    public ICommand Preview { get; }
     public ICommand Cancel { get; }
     public ICommand ChooseFolder { get; }
     public ICommand ClearFolder { get; }
@@ -48,11 +49,36 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged
     public ICommand Save { get; }
     public event PropertyChangedEventHandler? PropertyChanged;
 
+    private readonly IReadOnlyList<WinGetTarget> targets;
+    private bool reviewing;
+
     public WorkspaceViewModel(IDesktopScan scan, IScanSettingsStore settingsStore,
-        Func<string?> pickFolder, Func<string?> pickProject)
+        Func<string?> pickFolder, Func<string?> pickProject,
+        Func<ResultCard, bool?>? confirm = null, IReadOnlyList<WinGetTarget>? simulatedTargets = null)
     {
         this.scan = scan;
         this.settingsStore = settingsStore;
+        targets = simulatedTargets?.ToArray() ?? [];
+        var preview = new Command(item =>
+        {
+            var card = (ResultCard)item!;
+            reviewing = true;
+            UpdateCommands();
+            try
+            {
+                Status = confirm!(card) == true
+                    ? $"Simulation confirmed for {card.PreviewTarget!.PackageId}. No update ran."
+                    : "Preview cancelled. No update ran.";
+            }
+            finally
+            {
+                reviewing = false;
+                UpdateCommands();
+            }
+        }, item => CanEdit && confirm != null && item is ResultCard { CanPreview: true } &&
+            Results.Updates.Any(current => ReferenceEquals(current, item)));
+        commands.Add(preview);
+        Preview = preview;
         Refresh = Bind(async _ => await RefreshAsync());
         Cancel = Bind(_ => CancelScan(), () => active is { IsCancellationRequested: false });
         ChooseFolder = Bind(_ => Pick(pickFolder, path => settings with { Roots = Add(settings.Roots, path) }));
@@ -74,7 +100,7 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged
 
     private ICommand Bind(Action<object?> action, Func<bool>? enabled = null)
     {
-        var command = new Command(action, enabled ?? (() => CanEdit));
+        var command = new Command(action, _ => enabled?.Invoke() ?? CanEdit);
         commands.Add(command);
         return command;
     }
@@ -106,7 +132,7 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged
 
     private async Task RunAsync(Operation operation)
     {
-        if (Busy) return;
+        if (!CanEdit) return;
         using var source = new CancellationTokenSource();
         active = source;
         UpdateCommands();
@@ -132,7 +158,7 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged
                 if (operation == Operation.Save) { Status = "Settings saved."; return; }
                 snapshot = await scan.RefreshAsync(settings, progress, source.Token);
             }
-            Results = await Task.Run(() => new ScanView(snapshot));
+            Results = await Task.Run(() => new ScanView(snapshot, targets));
             Changed(nameof(Results));
             Status = operation == Operation.Restore ? "Showing saved results" : "Refresh complete";
         }
@@ -163,11 +189,11 @@ public sealed class WorkspaceViewModel : INotifyPropertyChanged
         foreach (var command in commands) command.Update();
     }
 
-    private sealed class Command(Action<object?> action, Func<bool> enabled) : ICommand
+    private sealed class Command(Action<object?> action, Func<object?, bool> enabled) : ICommand
     {
         public event EventHandler? CanExecuteChanged;
-        public bool CanExecute(object? parameter) => enabled();
-        public void Execute(object? parameter) { if (enabled()) action(parameter); }
+        public bool CanExecute(object? parameter) => enabled(parameter);
+        public void Execute(object? parameter) { if (enabled(parameter)) action(parameter); }
         public void Update() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
     }
 }

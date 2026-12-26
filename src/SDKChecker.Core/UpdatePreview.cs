@@ -1,0 +1,47 @@
+namespace SDKChecker.Core;
+
+// Supplied separately from saved release comparisons. A catalog match alone cannot establish ownership.
+public sealed record WinGetTarget(InstallationId Installation, string PackageId, string Source, string Scope,
+    string Installed, string Proposed, bool OwnershipVerified, bool? RequiresElevation);
+
+public sealed record UpdatePreview(WinGetTarget? Target, string Guidance)
+{
+    public static UpdatePreview Evaluate(UpdateRow row, Installation? installation, IReadOnlyList<WinGetTarget> targets)
+    {
+        if (row.Key.Source is "npm" or "nuget" or "pypi")
+            return new(null, "Advisory only · Review the manifest and lockfile with the project's package manager.");
+
+        const string manual = "Verify the installation path and version in its managing tool before updating manually.";
+        if (row.Target is not { EnvironmentId: "windows" } id || installation?.Id != id ||
+            row.Key.Source != id.TechnologyId || row.Key.Channel != "stable" || row.Impact == null)
+            return new(null, $"Unsupported or incomplete comparison. {manual}");
+
+        var matches = targets.Where(t => t.Installation == id).ToArray();
+        if (matches.Length == 0) return new(null, $"No verified WinGet owner. {manual}");
+        var target = matches[0];
+        if (matches.Length != 1 || targets.Count(t =>
+                string.Equals(t.PackageId, target.PackageId, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(t.Source, target.Source, StringComparison.OrdinalIgnoreCase) &&
+                t.Scope == target.Scope) != 1)
+            return new(null, $"Ambiguous WinGet target. {manual}");
+
+        if (!target.OwnershipVerified || string.IsNullOrWhiteSpace(target.PackageId) ||
+            string.IsNullOrWhiteSpace(target.Source) || target.Scope is not ("user" or "machine"))
+            return new(null, $"WinGet ownership or package identity is incomplete. {manual}");
+
+        if (installation.Evidence.Count == 0 || installation.Evidence.Any(e => e.Version != target.Installed) ||
+            row.Installed != target.Installed || row.Verdict.LatestStable != target.Proposed ||
+            ReleaseRules.Compare(id.TechnologyId, target.Installed, null, [target.Proposed]).Status != VersionStatus.Outdated)
+            return new(null, $"No matching stable upgrade. {manual}");
+
+        var privilege = target.RequiresElevation switch
+        {
+            true => "Administrator rights required. Windows may prompt for elevation.",
+            false => "No elevation expected.",
+            null => "Unknown. Windows may prompt for administrator rights."
+        };
+        return new(target, $"WinGet (simulation) · {target.PackageId} · source {target.Source} · {target.Scope} scope\n" +
+            $"{id.TechnologyId} · {id.EnvironmentId} · {id.CanonicalLocation}\n" +
+            $"{target.Installed} → {target.Proposed}\nPrivileges · {privilege}");
+    }
+}

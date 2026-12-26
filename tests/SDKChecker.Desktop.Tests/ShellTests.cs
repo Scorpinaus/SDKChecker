@@ -26,6 +26,7 @@ public class ShellTests
                 var window = new MainWindow();
                 CheckLayout(window);
                 CheckPopulatedLayout(window);
+                CheckUpdateDialog();
                 window.Close();
                 app.Shutdown();
             }
@@ -38,6 +39,26 @@ public class ShellTests
         thread.Start();
         thread.Join();
         failure?.Throw();
+    }
+
+    private static void CheckUpdateDialog()
+    {
+        var card = new ResultCard("Preview", new string('x', 1200));
+        var dialog = new UpdateDialog(card);
+        var root = Assert.IsType<DockPanel>(dialog.Content);
+        var size = new Size(330, 200);
+        root.Measure(size);
+        root.Arrange(new Rect(size));
+        root.UpdateLayout();
+        var buttons = root.Children.OfType<WrapPanel>().Single().Children.OfType<Button>().ToArray();
+        Assert.Equal(2, buttons.Length);
+        Assert.True(buttons[0].IsCancel);
+        Assert.False(buttons[1].IsDefault);
+        Assert.Equal("CancelButton", dialog.GetBindingExpression(FocusManager.FocusedElementProperty)!.ParentBinding.ElementName);
+        var scroll = root.Children.OfType<ScrollViewer>().Single();
+        Assert.True(scroll.ActualHeight > 0);
+        Assert.Equal(TextWrapping.Wrap, Assert.IsType<TextBlock>(scroll.Content).TextWrapping);
+        dialog.Close();
     }
 
     private static void CheckPopulatedLayout(Window window)
