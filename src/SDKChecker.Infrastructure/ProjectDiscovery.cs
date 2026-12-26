@@ -2,6 +2,7 @@ using System.Diagnostics;
 using SDKChecker.Core;
 using SDKChecker.Infrastructure.DotNet;
 using SDKChecker.Infrastructure.Java;
+using SDKChecker.Infrastructure.Gradle;
 using SDKChecker.Infrastructure.Maven;
 using SDKChecker.Infrastructure.Node;
 using SDKChecker.Infrastructure.Python;
@@ -74,6 +75,7 @@ public sealed class ProjectDiscovery : IProjectDiscovery
         var visited = new HashSet<string>(Paths);
         var timer = Stopwatch.StartNew();
         bool Excluded(string path) => excluded.Any(e => Within(path, e));
+        var gradle = new GradleProjects(Excluded, token);
         var maven = new MavenProjects(Excluded, token);
 
         void Skip(string path, string reason)
@@ -158,7 +160,16 @@ public sealed class ProjectDiscovery : IProjectDiscovery
                                 await Read(entry.FullName, root).ConfigureAwait(false);
                             }
                         }
-                        else java.Observe(entry, root, Excluded(entry.FullName));
+                        else
+                        {
+                            java.Observe(entry, root, Excluded(entry.FullName));
+                            if (GradleProjects.IsMarker(entry.Name) && !Excluded(entry.FullName))
+                            {
+                                if ((entry.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) == 0)
+                                    gradle.Observe(entry.FullName, root);
+                                else Skip(entry.FullName, "Linked or offline Gradle script");
+                            }
+                        }
                     }
                 }
                 catch (Exception error) when (Inaccessible(error)) { Skip(directory, error.Message); }
@@ -173,7 +184,8 @@ public sealed class ProjectDiscovery : IProjectDiscovery
             var directory = Path.GetDirectoryName(pin)!;
             try { CheckDirectory(directory); }
             catch (Exception error) when (Inaccessible(error)) { Skip(pin, error.Message); continue; }
-            if (JavaProjects.IsDescriptor(pin))
+            if (GradleProjects.IsMarker(pin)) gradle.Observe(pin, directory);
+            else if (JavaProjects.IsDescriptor(pin))
             {
                 try { java.Pin(pin, Excluded); }
                 catch (Exception error) when (Inaccessible(error)) { Skip(pin, "Java descriptor unavailable"); }
@@ -219,9 +231,10 @@ public sealed class ProjectDiscovery : IProjectDiscovery
             var shared = dotNetCounts.GetValueOrDefault(Path.GetDirectoryName(path)!) > 1;
             found[path] = project with { Dependencies = new DependencyReader(project, Excluded, token).Read(shared) };
         }
+        gradle.Collect(found, Skip);
         foreach (var project in java.Collect(pins))
         {
-            if (found.TryGetValue(project.ProjectPath, out var existing) && existing.Maven != null)
+            if (found.TryGetValue(project.ProjectPath, out var existing) && (existing.Maven != null || existing.Gradle != null))
                 found[project.ProjectPath] = existing with { Java = project.Java };
             else found.Add(project.ProjectPath, project);
         }

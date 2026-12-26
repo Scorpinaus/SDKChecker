@@ -35,6 +35,7 @@ public static class ReleaseRules
         IEnumerable<string> releases, Func<string, bool?>? constraint = null)
     {
         if (source == JavaReleaseChannel.Source) return JavaReleaseChannel.Compare(installed, releases, constraint);
+        if (source == GradleVersion.Id) return GradleVersion.Compare(installed, releases, constraint);
         if (source == MavenVersion.ReleaseSource) return MavenVersion.Compare(installed, releases, constraint);
         var stable = releases.Select(v => (Text: v, Number: Stable(source, v)))
             .Where(v => v.Number != null).OrderByDescending(v => v.Number).ToArray();

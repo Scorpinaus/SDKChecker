@@ -54,7 +54,7 @@ public partial class MainWindow : Window
 
     private string? PickProject()
     {
-        var dialog = new OpenFileDialog { Title = "Pin a project", Filter = "Project manifests|*.csproj;*.fsproj;*.vbproj;package.json;pyproject.toml;requirements.txt;module-info.java;pom.xml" };
+        var dialog = new OpenFileDialog { Title = "Pin a project", Filter = "Project manifests|*.csproj;*.fsproj;*.vbproj;package.json;pyproject.toml;requirements.txt;module-info.java;pom.xml;settings.gradle;settings.gradle.kts;build.gradle;build.gradle.kts" };
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }
 

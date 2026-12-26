@@ -31,6 +31,21 @@ public sealed class ReleaseSource : IReleaseSource
 
         try
         {
+            if (key.Source == GradleVersion.Id)
+            {
+                if (key != GradleVersion.Current) return [];
+                var json = await Get("https://services.gradle.org/versions/current");
+                if (json.Length > 65536) return [];
+                using var document = JsonDocument.Parse(json);
+                var release = document.RootElement;
+                var version = release.GetProperty("version").GetString();
+                if (GradleVersion.Stable(version) == null || !release.GetProperty("current").GetBoolean()) return [];
+                foreach (var flag in new[] { "snapshot", "nightly", "releaseNightly", "activeRc", "broken" })
+                    if (release.TryGetProperty(flag, out var value) && value.GetBoolean()) return [];
+                foreach (var flag in new[] { "rcFor", "milestoneFor" })
+                    if (release.TryGetProperty(flag, out var value) && !string.IsNullOrEmpty(value.GetString())) return [];
+                return [version!];
+            }
             if (key.Source == MavenVersion.ReleaseSource)
             {
                 if (key != MavenVersion.Stable3) return [];

@@ -25,7 +25,11 @@ public sealed record ProjectResult(ProjectManifest Project, SdkMatch Match)
     public bool Stale { get; init; }
     public SdkMatch? MavenJdkMatch { get; init; }
 
-    internal IEnumerable<SdkMatch> Matches() => MavenJdkMatch == null ? [Match] : [Match, MavenJdkMatch];
+    public SdkMatch? GradleRuntime { get; init; }
+    public SdkMatch? GradleCompiler { get; init; }
+
+    internal IEnumerable<SdkMatch> Matches() =>
+        new[] { Match, MavenJdkMatch, GradleRuntime, GradleCompiler }.OfType<SdkMatch>();
 }
 
 public interface IDesktopScanStore : IScanStore

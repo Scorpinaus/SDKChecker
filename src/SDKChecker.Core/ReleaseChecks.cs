@@ -71,13 +71,24 @@ public sealed class ReleaseChecks(IReleaseSource source)
         foreach (var item in Inventory.FromObservations(observations))
         {
             var id = item.Id.TechnologyId;
-            if (id is not ("dotnet-sdk" or "dotnet-runtime" or "nodejs" or "python" or "java" or MavenVersion.TechnologyId)) continue;
+            if (id is not ("dotnet-sdk" or "dotnet-runtime" or "nodejs" or "python" or "java" or GradleVersion.Id or MavenVersion.TechnologyId)) continue;
             var versions = item.Evidence.Select(e => e.Version).Distinct().ToArray();
             var location = item.Id.CanonicalLocation;
             var name = id == "dotnet-runtime" ? item.Evidence[0].ComponentName ?? id : id;
             var current = versions.Length == 1 ? versions[0] : null;
-            var linked = links[item.Id].ToArray();
-            if (id == MavenVersion.TechnologyId)
+            var linked = links[item.Id].DistinctBy(p => p.ProjectPath).ToArray();
+            if (id == GradleVersion.Id)
+            {
+                var supported = GradleVersion.Stable(current) != null;
+                foreach (var project in linked.Cast<ProjectManifest?>().DefaultIfEmpty())
+                {
+                    var gradle = project?.Gradle;
+                    await Add(supported ? GradleVersion.Current : new(GradleVersion.Id, "unsupported"),
+                        location, current, gradle?.Rule, supported, item.Id, project?.ProjectPath,
+                        gradle == null ? null : gradle.Allows, "Unsupported Gradle release channel");
+                }
+            }
+            else if (id == MavenVersion.TechnologyId)
             {
                 var supported = MavenVersion.Stable(current)?.Major == 3;
                 var key = supported ? MavenVersion.Stable3 : new(MavenVersion.ReleaseSource, "unsupported");
@@ -95,6 +106,22 @@ public sealed class ReleaseChecks(IReleaseSource source)
                 var vendor = item.Evidence.Select(e => e.Java?.Vendor).Distinct().ToArray() is [var observed] ? observed : null;
                 foreach (var project in linked.Cast<ProjectManifest?>().DefaultIfEmpty())
                 {
+                    if (project?.Gradle is { } gradle && (gradle.Compilers.Count > 0 ||
+                        StringComparer.OrdinalIgnoreCase.Equals(gradle.JavaHome, location)))
+                    {
+                        var run = StringComparer.OrdinalIgnoreCase.Equals(gradle.JavaHome, location);
+                        var compile = !gradle.UnknownCompiler && gradle.Compilers is [var requested] && requested == JavaVersion.Parse(current)?.Feature;
+                        await Add(key, location, current, gradle.Rule, channel != null, item.Id, project.ProjectPath, v =>
+                        {
+                            var j = JavaVersion.Parse(v)?.Feature;
+                            if (compile && j != gradle.Compilers.Single()) return false;
+                            var checks = new List<bool?>();
+                            if (run) checks.Add(GradleVersion.Supports(gradle.WrapperVersion, j, false));
+                            if (compile) checks.Add(GradleVersion.Supports(gradle.WrapperVersion, j, true));
+                            return checks.Contains(false) ? false : AllRules(checks);
+                        }, "Unsupported Java release channel");
+                        continue;
+                    }
                     var pin = project?.Maven?.JdkRequests.Count > 0 ? null : project?.Java?.SupportedPin;
                     await Add(key, location, current, pin?.Literal, channel != null, item.Id, project?.ProjectPath,
                         pin == null ? null : v => pin.Allows(v, vendor), unsupported: "Unsupported Java release channel");
@@ -140,6 +167,12 @@ public sealed class ReleaseChecks(IReleaseSource source)
         foreach (var result in projects.Where(p => !p.Stale))
         {
             var project = result.Project;
+            if (project.Gradle is { } gradle)
+            {
+                if (result.Match.Link == null)
+                    await Add(GradleVersion.Current, project.ProjectPath, null, gradle.Rule, true, null, project.ProjectPath, gradle.Allows);
+                continue;
+            }
             if (project.Maven is { } maven)
             {
                 if (result.Match.Link == null && (maven.WrapperVersion ?? maven.SdkmanVersion) is { } pin)

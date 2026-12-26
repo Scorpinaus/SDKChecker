@@ -54,6 +54,14 @@ public sealed class TechnologyRegistry
 
     public static TechnologyRegistry BuiltIn { get; } = new([
         new Technology(
+            Id: GradleVersion.Id,
+            DisplayName: "Gradle",
+            Aliases: ["gradle.bat", "gradlew", "gradlew.bat"],
+            DiscoveryHints: ["GRADLE_HOME", "PATH", "GRADLE_USER_HOME", ".gradle/wrapper/dists"],
+            ProjectMarkers: ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts",
+                "gradle/wrapper/gradle-wrapper.properties", "gradle.properties", "gradle.lockfile", ".sdkmanrc"],
+            Capabilities: TechnologyCapabilities.InstallationDiscovery | TechnologyCapabilities.ProjectRecognition),
+        new Technology(
             Id: MavenVersion.TechnologyId,
             DisplayName: "Maven",
             Aliases: ["mvn", "mvn.cmd", "apache-maven"],

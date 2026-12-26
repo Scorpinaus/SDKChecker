@@ -77,14 +77,21 @@ public class ShellTests
         var pom = new ProjectManifest(path + "maven-pom.xml", [], null, null)
             { Maven = new("3.9.6", null, ["[3.9,4)"], false, false, [], [], [new("test", "dependency", null, "test", false)], [], [], []) };
         var mavenMatch = MavenMatcher.Match(pom, "windows", [maven], default);
-        var results = new ScanView(new("test", DateTimeOffset.Now, DateTimeOffset.Now, [row, java, maven], [])
-            { Desktop = new(path, [new(project, match), new(module, javaMatch), new(pom, mavenMatch)])
+        var gradle = new InstallationObservation(new("windows", "gradle", path + "cache"), "8.5", path + "gradle", GradleVersion.Cache + "bin");
+        var build = new ProjectManifest(path + "settings.gradle.kts", [], null, null)
+            { Gradle = new([], [":child"], "8.5", "bin", false, null, null, [17], false, [new("runtimeClasspath", "a:b", "1.0", true)], []) };
+        var gradleResult = GradleMatcher.Resolve(build, "windows", [gradle], default);
+        var results = new ScanView(new("test", DateTimeOffset.Now, DateTimeOffset.Now, [row, java, maven, gradle], [])
+            { Desktop = new(path, [new(project, match), new(module, javaMatch), new(pom, mavenMatch), gradleResult])
                 {
                     Releases = new([], [new(new("dotnet-sdk", "dotnet-sdk"), path, row.Version, null,
                         new(VersionStatus.Outdated, "11.0.100", "11.0.100"), "Offline · cached", DateTimeOffset.Now),
                         new(new("adoptium", "temurin-21-x64-hotspot-jdk"), path, java.Version, null,
                             new(VersionStatus.Outdated, "21.0.3+9", null), "Disabled · cached", DateTimeOffset.Now)
                             { Target = java.Id, Impact = "Unknown · no project constraint available" },
+                        new(GradleVersion.Current, gradle.ObservedLocation, gradle.Version, build.Gradle.Rule,
+                            new(VersionStatus.Incompatible, "9.9.4", null), "Disabled · cached", DateTimeOffset.Now)
+                            { Target = gradle.Id, ProjectPath = build.ProjectPath, Impact = "Incompatible · wrapper 8.5 excludes 9.9.4" },
                         new(MavenVersion.Stable3, maven.ObservedLocation, maven.Version, pom.Maven.VersionRule,
                             new(VersionStatus.Incompatible, "3.10.3", null), "Disabled · cached", DateTimeOffset.Now)
                             { Target = maven.Id, ProjectPath = pom.ProjectPath, Impact = "Incompatible · wrapper 3.9.6 excludes 3.10.3" }])
@@ -101,7 +108,7 @@ public class ShellTests
                 root.Arrange(new Rect(size));
                 root.UpdateLayout();
                 var list = ((DockPanel)tabs.SelectedContent).Children.OfType<ListBox>().Single();
-                Assert.Equal(3, list.Items.Count);
+                Assert.Equal(4, list.Items.Count);
                 Assert.True(list.ActualHeight > 0, $"No room for list in tab {i} at {size}");
                 Assert.InRange(list.ActualWidth, 1, size.Width);
                 Assert.Equal(ScrollBarVisibility.Disabled, ScrollViewer.GetHorizontalScrollBarVisibility(list));

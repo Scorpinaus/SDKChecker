@@ -81,6 +81,11 @@ public sealed class DesktopScan(TechnologyRegistry registry, IProjectDiscovery p
         foreach (var project in found.Projects)
         {
             token.ThrowIfCancellationRequested();
+            if (project.Gradle != null)
+            {
+                results.Add(GradleMatcher.Resolve(project, EnvironmentId, observations, token));
+                continue;
+            }
             results.Add(new ProjectResult(project, project switch
             {
                 { Maven: not null } => MavenMatcher.Match(project, EnvironmentId, observations, token),

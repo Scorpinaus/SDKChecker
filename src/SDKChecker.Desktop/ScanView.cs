@@ -56,6 +56,7 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
         var pythonCount = inventory.Count(i => i.Id.TechnologyId == "python");
         var nodeCount = inventory.Count(i => i.Id.TechnologyId == "nodejs");
         var javaCount = inventory.Count(i => i.Id.TechnologyId == "java");
+        var gradleCount = inventory.Count(i => i.Id.TechnologyId == GradleVersion.Id);
         var mavenCount = inventory.Count(i => i.Id.TechnologyId == MavenVersion.TechnologyId);
         var settings = snapshot?.Desktop?.Settings;
         var pins = settings?.Pins.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -63,19 +64,19 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
             settings.AllFixed ? "Fixed drives and selected locations" : $"{settings.Roots.Count} folders · {settings.Pins.Count} pins";
         var stale = results.Count(r => r.Stale);
         var skipped = snapshot?.Desktop?.Skipped ?? [];
-        Summary = snapshot == null ? "Choose Refresh to discover Windows .NET, Node.js, Python, Java and Maven installations." :
-            $"{sdkCount} SDKs · {inventory.Count - sdkCount - nodeCount - pythonCount - javaCount - mavenCount} runtimes · {nodeCount} Node.js · {pythonCount} Python · {javaCount} Java · {mavenCount} Maven · {results.Count - stale} projects";
+        Summary = snapshot == null ? "Choose Refresh to discover Windows .NET, Node.js, Python, Java, Gradle and Maven installations." :
+            $"{sdkCount} SDKs · {inventory.Count - sdkCount - nodeCount - pythonCount - javaCount - mavenCount - gradleCount} runtimes · {nodeCount} Node.js · {pythonCount} Python · {javaCount} Java · {mavenCount} Maven · {gradleCount} Gradle · {results.Count - stale} projects";
         LastScan = snapshot == null ? "No successful scan yet" :
             $"Last scan   {snapshot.CompletedAt.ToLocalTime():G}\n{stale} stale · {skipped.Count} skipped · {scope}";
         InstalledHeading = inventory.Count > 0 ? "Windows installations" :
-            snapshot == null ? "Refresh to list SDKs, runtimes, Node.js, Python, Java and Maven." : "No SDKs, runtimes, Node.js, Python, Java or Maven found.";
+            snapshot == null ? "Refresh to list SDKs, runtimes, Node.js, Python, Java, Gradle and Maven." : "No SDKs, runtimes, Node.js, Python, Java, Gradle or Maven found.";
         ProjectsHeading = results.Count > 0 ? "Project requirements" :
             snapshot?.Desktop?.Folder == null && settings == null ? "Choose a folder, then Refresh to inspect its project files." :
-            "No .csproj, .fsproj, .vbproj, package.json, pyproject.toml, requirements.txt, pom.xml or Java sources in scope.";
+            "No .csproj, .fsproj, .vbproj, package.json, pyproject.toml, requirements.txt, pom.xml, Gradle scripts or Java sources in scope.";
         Installed = inventory.Select(i =>
         {
-            var evidence = i.Evidence.Select(e => i.Id.TechnologyId == MavenVersion.TechnologyId
-                ? $"Observed Maven {e.Version} · {e.Source}\n{e.ObservedLocation}"
+            var evidence = i.Evidence.Select(e => i.Id.TechnologyId is MavenVersion.TechnologyId or GradleVersion.Id
+                ? $"Observed {(i.Id.TechnologyId == GradleVersion.Id ? "Gradle" : "Maven")} {e.Version} · {e.Source}\n{e.ObservedLocation}"
                 : $"{e.Version} · {e.Architecture ?? "Unknown architecture"} · {e.Source}\n{e.ObservedLocation}");
             if (i.Evidence[0].Java is { } java)
                 evidence = evidence.Prepend($"Vendor · {java.Vendor ?? "Unknown"}\nJVM · {java.Jvm ?? "Unknown"}");
@@ -92,8 +93,9 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
             var frameworks = p.TargetFrameworks.Count == 0 ? "None read" : string.Join(", ", p.TargetFrameworks);
             var confidence = UpdateImpact.Confidence(r.Match);
             var candidates = r.Match.Candidates.Select(c => $"\n{(r.Match.Link == null ? "Candidate" : confidence + " SDK")} · {c.CanonicalLocation}");
-            var pinned = pins?.Contains(p.ProjectPath) == true || p.Java?.Sources.Any(s => pins?.Contains(s) == true) == true;
+            var pinned = p.Gradle?.Files.Any(f => pins?.Contains(f) == true) == true || pins?.Contains(p.ProjectPath) == true || p.Java?.Sources.Any(s => pins?.Contains(s) == true) == true;
             var prefix = (r.Stale ? "Stale · " : "") + (pinned ? "Pinned · " : "");
+            if (p.Gradle is { } gradle) return GradleCard(r, gradle, prefix, versions);
             if (p.Maven is { } maven) return MavenCard(r, maven, prefix, versions);
             if (p.Java is { } java)
             {
@@ -140,10 +142,49 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
         FilteredDependencies = Dependencies;
         Warnings = Projects.Where((_, index) => results[index].Stale || results[index].Project.Node?.Warning != null ||
                 results[index].Project.Python?.Issues.Count > 0 || results[index].Project.Java?.Issues.Count > 0 ||
+                results[index].Project.Gradle?.Issues.Count > 0 || results[index].GradleCompiler is { Link: null } ||
+                results[index].GradleRuntime is { Link: null } ||
                 results[index].Project.Maven?.Issues.Count > 0 ||
                 results[index].MavenJdkMatch is { Link: null } || results[index].Match.Link == null)
             .Concat(skipped.Select(reason => new ResultCard("Skipped", reason)))
             .ToArray();
+    }
+
+    private static ResultCard GradleCard(ProjectResult result, GradleProject gradle, string prefix, Dictionary<InstallationId, string?> versions)
+    {
+        var lines = gradle.Files.Select(f => $"Script · {f}").ToList();
+        if (gradle.IncludedBy != null) lines.Add($"Included by · {gradle.IncludedBy}");
+        lines.AddRange(gradle.Includes.Select(i => $"Declared include · {i}"));
+        if (gradle.WrapperVersion != null) lines.Add($"Declared wrapper · {gradle.WrapperVersion}-{gradle.Distribution}");
+        if (gradle.SdkmanHint != null) lines.Add($"SDKMAN! hint · {gradle.SdkmanHint}");
+        if (gradle.JavaHome != null) lines.Add($"org.gradle.java.home · {gradle.JavaHome} · Run compatibility {Support(gradle.RuntimeFeature, false)}");
+        lines.AddRange(gradle.Compilers.Select(j => $"Declared compiler JDK · {j} · Toolchain compatibility {Support(j, true)}"));
+        lines.AddRange(gradle.Issues);
+        if (result.Project.Java is { } java)
+        {
+            lines.AddRange(java.Pins.Select(pin => $"SDKMAN! Java · {pin.Literal}"));
+            lines.AddRange(java.Modules.Select(module => $"Java module · {module.Name}"));
+            lines.AddRange(java.Issues);
+        }
+        Add("Gradle", result.Match);
+        if (result.GradleRuntime != null) Add("Run JVM", result.GradleRuntime);
+        if (result.GradleCompiler != null) Add("Compiler JDK", result.GradleCompiler);
+        return new($"{prefix}{UpdateImpact.Confidence(result.Match)} · Gradle · {result.Project.ProjectPath}", string.Join("\n", lines));
+
+        string Support(int? j, bool compile) => GradleVersion.Supports(gradle.WrapperVersion, j, compile) switch
+        {
+            true => "supported", false => "incompatible", _ => "unknown"
+        };
+
+        void Add(string role, SdkMatch match)
+        {
+            lines.Add($"{UpdateImpact.Confidence(match)} · {role} · {match.Evidence}");
+            foreach (var id in match.Candidates)
+            {
+                var label = result.Stale ? "Previous" : match.Link == null ? "Candidate" : "Observed";
+                lines.Add($"{label} {role} {(result.Stale ? null : versions.GetValueOrDefault(id))} · {id.CanonicalLocation}");
+            }
+        }
     }
 
     private static ResultCard MavenCard(ProjectResult result, MavenProject maven, string prefix, Dictionary<InstallationId, string?> versions)
@@ -186,14 +227,15 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
     {
         // Separate private/unchecked rows from public proposals and preserve legacy comparisons.
         foreach (var group in rows.GroupBy(r => (r.Key, r.Target, r.Verdict.LatestStable, r.Origin,
-                     Location: r.Impact == null || r.Key.Source == MavenVersion.ReleaseSource && r.Target == null ? r.Location : null)))
+                     Location: r.Impact == null || r.Key.Source is MavenVersion.ReleaseSource or GradleVersion.Id && r.Target == null ? r.Location : null)))
         {
             var first = group.First();
             var key = first.Key;
             var lines = new List<string>();
             var uses = first.Target == null ? [] : links[first.Target].ToArray();
             var confidence = uses.Where(u => u.Confidence != "Unresolved")
-                .ToDictionary(u => u.Path, u => u.Confidence, StringComparer.OrdinalIgnoreCase);
+                .GroupBy(u => u.Path, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Any(u => u.Confidence == "Confirmed") ? "Confirmed" : "Inferred", StringComparer.OrdinalIgnoreCase);
             var installation = first.Target == null ? null : inventory.GetValueOrDefault(first.Target);
             var preview = UpdatePreview.Evaluate(first, installation, targets);
             if (preview.Target != null && group.Any(r => r.Installed != first.Installed || r.Impact == null))
@@ -207,7 +249,7 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
                 var v = row.Verdict;
                 if (row.ProjectPath is { } path)
                 {
-                    var label = row.Target == null && key.Source != MavenVersion.ReleaseSource ? "Package" : confidence.GetValueOrDefault(path, "Unresolved");
+                    var label = row.Target == null && key.Source is not (MavenVersion.ReleaseSource or GradleVersion.Id) ? "Package" : confidence.GetValueOrDefault(path, "Unresolved");
                     lines.Add($"{label} · {path}");
                 }
                 if (row.Impact == null) lines.Add($"{row.Location}\nRefresh for project impact.");
@@ -233,6 +275,19 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
     private static IEnumerable<ResultCard> DependencyCards(ProjectResult result)
     {
         var p = result.Project;
+        if (p.Gradle is { } gradle)
+        {
+            var stale = result.Stale ? "Stale · " : "";
+            foreach (var dependency in gradle.Dependencies)
+                yield return new($"{stale}Unverified · {dependency.Module ?? "unknown dependency"}",
+                    $"Gradle · {p.ProjectPath}\nConfiguration · {dependency.Configuration}\n" +
+                    $"{(dependency.Locked ? "Locked" : "Declared")} version · {dependency.Version ?? "unknown"}\nObserved version · unknown");
+            if (p.Java == null)
+            {
+                if (gradle.Dependencies.Count == 0) yield return new($"{stale}Gradle · {p.ProjectPath}", "No supported dependency evidence read.");
+                yield break;
+            }
+        }
         if (p.Maven is { } maven)
         {
             var stale = result.Stale ? "Stale · " : "";
