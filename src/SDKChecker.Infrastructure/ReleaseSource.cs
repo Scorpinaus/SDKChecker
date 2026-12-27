@@ -31,6 +31,40 @@ public sealed class ReleaseSource : IReleaseSource
 
         try
         {
+            if (key.Source == ComposerProject.Id)
+            {
+                if (name is not ("phar" or "lts")) return [];
+                using var document = JsonDocument.Parse(await Get("https://getcomposer.org/versions"),
+                    new JsonDocumentOptions { AllowDuplicateProperties = false });
+                var releases = new HashSet<string>();
+                foreach (var record in document.RootElement.GetProperty("stable").EnumerateArray())
+                {
+                    var version = record.GetProperty("version").GetString();
+                    if (PhpVersion.Stable(version) == null || record.GetProperty("lts").GetBoolean() != (name == "lts") ||
+                        record.GetProperty("path").GetString() != $"/download/{version}/composer.phar") continue;
+                    if (record.TryGetProperty("min-php", out var min) && min.TryGetInt32(out var n) && n is >= 10000 and <= 999999)
+                        releases.Add($"{version}|{n / 10000}.{n / 100 % 100}.{n % 100}");
+                    else releases.Add(version!);
+                }
+                return releases.ToArray();
+            }
+            if (key.Source == PhpVersion.Id)
+            {
+                if (!Regex.IsMatch(name, @"\A8\.[2-5]-(?:nts|ts)-vs1[67]-x(?:64|86)\z")) return [];
+                var index = await Get("https://downloads.php.net/~windows/releases/");
+                var versions = new HashSet<string>();
+                foreach (Match artifact in Regex.Matches(index,
+                    @"href=""php-(8\.[2-5]\.[0-9]{1,5})(-nts)?-Win32-(vs1[67])-(x64|x86)\.zip"""))
+                {
+                    timeout.Token.ThrowIfCancellationRequested();
+                    var version = artifact.Groups[1].Value;
+                    var safety = artifact.Groups[2].Success ? "nts" : "ts";
+                    if (PhpVersion.Stable(version) is { } v &&
+                        $"{v.ToString(2)}-{safety}-{artifact.Groups[3].Value}-{artifact.Groups[4].Value}" == name)
+                        versions.Add(version);
+                }
+                return versions.ToArray();
+            }
             if (key.Source == FlutterProject.Id)
             {
                 if (name != "windows-x64") return [];

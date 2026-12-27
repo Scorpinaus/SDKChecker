@@ -56,6 +56,8 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
         var pythonCount = inventory.Count(i => i.Id.TechnologyId == "python");
         var nodeCount = inventory.Count(i => i.Id.TechnologyId == "nodejs");
         var javaCount = inventory.Count(i => i.Id.TechnologyId == "java");
+        var composerCount = inventory.Count(i => i.Id.TechnologyId == ComposerProject.Id);
+        var phpCount = inventory.Count(i => i.Id.TechnologyId == PhpVersion.Id);
         var flutterCount = inventory.Count(i => i.Id.TechnologyId == FlutterProject.Id);
         var dartCount = inventory.Count(i => i.Id.TechnologyId == DartProject.Id);
         var rustCount = inventory.Count(i => i.Id.TechnologyId == RustVersion.Id);
@@ -68,27 +70,46 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
             settings.AllFixed ? "Fixed drives and selected locations" : $"{settings.Roots.Count} folders · {settings.Pins.Count} pins";
         var stale = results.Count(r => r.Stale);
         var skipped = snapshot?.Desktop?.Skipped ?? [];
-        Summary = snapshot == null ? "Choose Refresh to discover Windows .NET, Node.js, Python, Java, Gradle, Dart, Flutter, Rust, Go and Maven installations." :
+        Summary = snapshot == null ? "Choose Refresh to discover Windows .NET, Node.js, Python, Java, Gradle, Dart, Flutter, PHP, Composer, Rust, Go and Maven installations." :
             string.Join(" · ", new[] {
                 $"{sdkCount} SDKs", $"{inventory.Count(i => i.Id.TechnologyId == "dotnet-runtime")} runtimes",
                 nodeCount > 0 ? $"{nodeCount} Node.js" : null, pythonCount > 0 ? $"{pythonCount} Python" : null,
                 javaCount > 0 ? $"{javaCount} Java" : null, mavenCount > 0 ? $"{mavenCount} Maven" : null,
                 gradleCount > 0 ? $"{gradleCount} Gradle" : null, goCount > 0 ? $"{goCount} Go" : null,
                 rustCount > 0 ? $"{rustCount} Rust" : null, dartCount > 0 ? $"{dartCount} Dart" : null,
+                composerCount > 0 ? $"{composerCount} Composer" : null,
+                phpCount > 0 ? $"{phpCount} PHP" : null,
                 flutterCount > 0 ? $"{flutterCount} Flutter" : null, $"{results.Count - stale} projects"
             }.OfType<string>());
         LastScan = snapshot == null ? "No successful scan yet" :
             $"Last scan   {snapshot.CompletedAt.ToLocalTime():G}\n{stale} stale · {skipped.Count} skipped · {scope}";
         InstalledHeading = inventory.Count > 0 ? "Windows installations" :
-            snapshot == null ? "Refresh to list SDKs, runtimes, Node.js, Python, Java, Gradle, Dart, Flutter, Rust, Go and Maven." : "No SDKs, runtimes, Node.js, Python, Java, Gradle, Dart, Flutter, Rust, Go or Maven found.";
+            snapshot == null ? "Refresh to list SDKs, runtimes, Node.js, Python, Java, Gradle, Dart, Flutter, PHP, Composer, Rust, Go and Maven." : "No SDKs, runtimes, Node.js, Python, Java, Gradle, Dart, Flutter, PHP, Composer, Rust, Go or Maven found.";
         ProjectsHeading = results.Count > 0 ? "Project requirements" :
             snapshot?.Desktop?.Folder == null && settings == null ? "Choose a folder, then Refresh to inspect its project files." :
-            "No .csproj, .fsproj, .vbproj, package.json, pyproject.toml, requirements.txt, pom.xml, Gradle scripts, Cargo.toml, pubspec.yaml, go.mod, go.work or Java sources in scope.";
+            "No .csproj, .fsproj, .vbproj, package.json, pyproject.toml, requirements.txt, pom.xml, Gradle scripts, Cargo.toml, pubspec.yaml, composer.json, PHP sources, go.mod, go.work or Java sources in scope.";
         Installed = inventory.Select(i =>
         {
             var evidence = i.Evidence.Select(e => i.Id.TechnologyId is MavenVersion.TechnologyId or GradleVersion.Id
                 ? $"Observed {(i.Id.TechnologyId == GradleVersion.Id ? "Gradle" : "Maven")} {e.Version} · {e.Source}\n{e.ObservedLocation}"
                 : $"{e.Version} · {e.Architecture ?? "Unknown architecture"} · {e.Source}\n{e.ObservedLocation}");
+            if (i.Id.TechnologyId == ComposerProject.Id)
+                evidence = i.Evidence.Select(e => $"{e.Source} · " +
+                    (e.Version == null ? "unknown version" : $"stable PHAR SHA-256 match · {e.Version}") +
+                    $"\n{e.ObservedLocation}").Prepend("Launcher PHP unknown");
+            if (i.Evidence[0].Php != null)
+            {
+                var lines = new List<string> { $"Lifecycle · {PhpVersion.Lifecycle(i.Evidence[0].Version, DateTimeOffset.UtcNow)}" };
+                foreach (var build in i.Evidence.Select(e => e.Php).OfType<PhpInstallation>())
+                {
+                    lines.Add($"Thread safety · {build.ThreadSafety ?? "unknown"} · Build ABI · {build.Compiler ?? "unknown"}");
+                    lines.AddRange(build.Hints.Select(h => $"Configuration hint · {h}"));
+                    lines.AddRange(build.Directives.Select(d => $"INI declaration · {d}"));
+                    lines.AddRange(build.Dlls.Select(d => $"File only · {d}"));
+                }
+                lines.Add("Loaded extensions and web runtime unknown");
+                evidence = lines.Distinct().Concat(evidence);
+            }
             if (i.Evidence[0].Flutter is { } flutter)
                 evidence = evidence.Prepend($"Channel · {flutter.Channel ?? "unknown"} · revision {flutter.Revision ?? "unknown"}" +
                     $"\nBundled Dart {flutter.DartVersion} · {flutter.Bundle?.CanonicalLocation ?? "unverified"}" +
@@ -115,6 +136,42 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
             var candidates = r.Match.Candidates.Select(c => $"\n{(r.Match.Link == null ? "Candidate" : confidence + " SDK")} · {c.CanonicalLocation}");
             var pinned = p.Gradle?.Files.Any(f => pins?.Contains(f) == true) == true || pins?.Contains(p.ProjectPath) == true || p.Java?.Sources.Any(s => pins?.Contains(s) == true) == true;
             var prefix = (r.Stale ? "Stale · " : "") + (pinned ? "Pinned · " : "");
+            if (p.Php is { } php)
+            {
+                var lines = new List<string> { $"Declared · {r.Match.Evidence}", $"PHP sources · {php.Sources}" };
+                if (php.Platform is { } platform)
+                {
+                    var emulated = PhpVersion.Numeric(platform);
+                    var state = emulated == null ? null : php.Allows(emulated.ToString());
+                    lines.Add($"Emulated config.platform.php · {platform} · " +
+                        (state == false ? "discrepancy with declared PHP" : state == true ? "within rule" : "unknown"));
+                }
+                foreach (var id in r.Match.Candidates)
+                {
+                    var version = r.Stale ? null : versions.GetValueOrDefault(id);
+                    var differs = PhpVersion.Numeric(php.Platform) is { } emulated && PhpVersion.Stable(version) is { } actual && actual != emulated;
+                    var arch = r.Stale ? null : inventory.FirstOrDefault(i => i.Id == id)?.Evidence[0].Architecture;
+                    lines.Add($"{(r.Match.Link == null ? "Candidate" : confidence)} · {version ?? "unknown"} · {arch ?? "unknown architecture"} · {id.CanonicalLocation}" +
+                        (differs ? " · differs from emulation" : ""));
+                }
+                lines.AddRange(php.Extensions.Select(e => $"Declared · {e} · availability unknown"));
+                if (php.Composer is { } composer)
+                {
+                    lines.Add($"Composer CLI · {r.ComposerMatch?.Evidence ?? "unverified"}");
+                    if (r.ComposerMatch is { } match)
+                        lines.AddRange(match.Candidates.Select(id =>
+                            $"{UpdateImpact.Confidence(match)} Composer · {(r.Stale ? null : versions.GetValueOrDefault(id)) ?? "unknown"} · {id.CanonicalLocation}"));
+                    lines.AddRange(composer.Rules.Where(rule => !rule.Name.Contains('/') && rule.Name != "php" &&
+                        (!rule.Name.StartsWith("ext-", StringComparison.Ordinal) || rule.Section is "conflict" or "config.platform")).Select(rule =>
+                        (rule.Section == "config.platform" ? "Emulated" : "Declared") + $" · {rule}"));
+                    lines.Add($"composer.lock · {composer.LockState} · installed.json · {composer.InstalledState}" +
+                        (composer.DevMode is { } dev ? $" · dev mode {(dev ? "on" : "off")}" : ""));
+                    if (composer.Invalid) lines.Add("Malformed Composer declarations · unresolved");
+                    if (composer.Indirect) lines.Add("Custom or indirect package resolution unverified");
+                    lines.AddRange(composer.Dependencies().Select(ComposerEvidence));
+                }
+                return new($"{prefix}{confidence} · PHP · {p.ProjectPath}", string.Join("\n", lines));
+            }
             if (p.Dart is { } dart)
             {
                 var lines = new List<string> { $"Declared · {dart.Name} {dart.Version} · {r.Match.Evidence}" };
@@ -210,6 +267,9 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
         FilteredDependencies = Dependencies;
         Warnings = Projects.Where((_, index) => results[index].Stale || results[index].Project.Node?.Warning != null ||
                 results[index].Project.Python?.Issues.Count > 0 || results[index].Project.Java?.Issues.Count > 0 ||
+                results[index].ComposerMatch is { Link: null } ||
+                results[index].Project.Php?.Composer?.Dependencies().Any(d => d.Status is "Conflict" or "Missing") == true ||
+                results[index].Project.Php?.PlatformConflict == true ||
                 results[index].Project.Dart?.Issues.Length > 0 ||
                 results[index].Project.Rust?.Issues.Count > 0 ||
                 results[index].Project.Go?.Issues.Count > 0 ||
@@ -298,7 +358,7 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
     {
         // Separate private/unchecked rows from public proposals and preserve legacy comparisons.
         foreach (var group in rows.GroupBy(r => (r.Key, r.Target, r.Verdict.LatestStable, r.Origin,
-                     Location: r.Impact == null || r.Key.Source is MavenVersion.ReleaseSource or FlutterProject.Id or DartProject.Id or RustVersion.Id or GoVersion.Id or GradleVersion.Id && r.Target == null ? r.Location : null)))
+                     Location: r.Impact == null || r.Key.Source is MavenVersion.ReleaseSource or ComposerProject.Id or PhpVersion.Id or FlutterProject.Id or DartProject.Id or RustVersion.Id or GoVersion.Id or GradleVersion.Id && r.Target == null ? r.Location : null)))
         {
             var first = group.First();
             var key = first.Key;
@@ -320,7 +380,7 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
                 var v = row.Verdict;
                 if (row.ProjectPath is { } path)
                 {
-                    var label = row.Target == null && key.Source is not (MavenVersion.ReleaseSource or FlutterProject.Id or DartProject.Id or RustVersion.Id or GoVersion.Id or GradleVersion.Id) ? "Package" : confidence.GetValueOrDefault(path, "Unresolved");
+                    var label = row.Target == null && key.Source is not (MavenVersion.ReleaseSource or ComposerProject.Id or PhpVersion.Id or FlutterProject.Id or DartProject.Id or RustVersion.Id or GoVersion.Id or GradleVersion.Id) ? "Package" : confidence.GetValueOrDefault(path, "Unresolved");
                     lines.Add($"{label} · {path}");
                 }
                 if (row.Impact == null) lines.Add($"{row.Location}\nRefresh for project impact.");
@@ -343,6 +403,12 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
         }
     }
 
+    private static string ComposerEvidence(ComposerDependency package) =>
+        $"{package.Status} · {package.Name}" +
+        string.Concat(package.Rules.Select(r => $" · declared {r.Section} {r.Value}")) +
+        string.Concat(package.Locked.Select(p => $" · locked {(p.Dev ? "packages-dev" : "packages")} {p.Version}")) +
+        string.Concat(package.Observed.Select(p => $" · observed {p.Version}"));
+
     private static string CargoEvidence(CargoDependency d) =>
         $"{d.Kind} · {d.Name} · {d.Source} · declared {d.Requirement ?? "unresolved"}" +
         (d.Locked == null ? " · resolution unknown" : $" · locked {d.Locked} · " +
@@ -352,6 +418,17 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
     private static IEnumerable<ResultCard> DependencyCards(ProjectResult result)
     {
         var p = result.Project;
+        if (p.Php is { } php)
+        {
+            if (php.Composer is { } composer)
+                foreach (var package in composer.Dependencies())
+                    yield return new($"{(result.Stale ? "Stale · " : "")}{package.Status} · {package.Name}",
+                        $"Composer · {p.ProjectPath}\n{ComposerEvidence(package)}");
+            foreach (var extension in php.Extensions)
+                yield return new($"{(result.Stale ? "Stale · " : "")}Unverified · {extension}",
+                    $"PHP · {p.ProjectPath}\nDeclared extension · availability unknown");
+            yield break;
+        }
         if (p.Dart is { } dart)
         {
             foreach (var x in dart.Packages)

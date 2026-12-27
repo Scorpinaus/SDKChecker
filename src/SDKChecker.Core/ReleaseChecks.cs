@@ -31,7 +31,7 @@ public sealed class ReleaseChecks(IReleaseSource source)
 
         async Task Add(ReleaseKey key, string location, string? installed, string? rule, bool permitted,
             InstallationId? target, string? projectPath, Func<string, bool?>? constraint = null, string? unsupported = null,
-            FlutterInstallation? flutter = null, DartProject? owner = null)
+            FlutterInstallation? flutter = null, DartProject? owner = null, PhpProject? composerOwner = null)
         {
             token.ThrowIfCancellationRequested();
             cache.TryGetValue(key, out var entry);
@@ -44,7 +44,8 @@ public sealed class ReleaseChecks(IReleaseSource source)
                 {
                     var versions = await source.FetchAsync(key, token);
                     token.ThrowIfCancellationRequested();
-                    if (key.Source == FlutterProject.Id ? FlutterPairs(versions).Count > 0 :
+                    if (key.Source == ComposerProject.Id ? ComposerPairs(versions).Count > 0 :
+                        key.Source == FlutterProject.Id ? FlutterPairs(versions).Count > 0 :
                         ReleaseRules.Compare(key.Source, null, null, versions).LatestStable != null)
                     {
                         cache[key] = entry = new(key, versions, DateTimeOffset.UtcNow);
@@ -77,6 +78,48 @@ public sealed class ReleaseChecks(IReleaseSource source)
                 if (available.OrderByDescending(DartProject.Stable).FirstOrDefault() is { } latest)
                     origin += $" · proposed Dart {pairs[latest].Dart}";
             }
+            if (key.Source == ComposerProject.Id)
+            {
+                var pairs = ComposerPairs(available);
+                available = pairs.Keys.Where(v => installed == null || PhpVersion.Stable(v) >= PhpVersion.Stable(installed)).ToArray();
+                var phpVersions = observations.Where(o => o.Id.TechnologyId == PhpVersion.Id &&
+                    o.Id.EnvironmentId == (target?.EnvironmentId ?? "windows")).Select(o => o.Version).Distinct().ToArray();
+                var project = composerOwner?.Composer;
+                var api = project?.Rules.Where(r => r.Name is "composer-plugin-api" or "composer-runtime-api" &&
+                    r.Section != "config.platform").ToArray() ?? [];
+                bool? SupportsPhp(string version)
+                {
+                    if (pairs.GetValueOrDefault(version) is not { } minimum || phpVersions.Length == 0) return null;
+                    var options = phpVersions.Select(v => PhpVersion.Stable(v) is not { } actual ? (bool?)null :
+                        actual < minimum ? false : composerOwner is { Require: not null } or { Dev: not null } or { Conflict: not null }
+                            ? composerOwner.Allows(v!) : true).Distinct().ToArray();
+                    return options is [var only] ? only : null;
+                }
+                constraint = v =>
+                {
+                    var cli = project?.Allows(v);
+                    var php = SupportsPhp(v);
+                    if (cli == false || php == false) return false;
+                    return installed != null && cli == true && php == true && api.Length == 0 ? true : null;
+                };
+                if (available.OrderByDescending(PhpVersion.Stable).FirstOrDefault() is { } latest)
+                {
+                    rule = $"{project?.Rule ?? "no CLI rule"} · PHP minimum {pairs[latest]?.ToString() ?? "unknown"}";
+                    rule += SupportsPhp(latest) switch
+                    {
+                        false => " (no compatible observed PHP)", true => " (observed builds compatible)", _ => " (compatibility unknown)"
+                    };
+                    if (api.Length > 0) rule += $" · API compatibility unknown ({string.Join(", ", api.Select(a => a.ToString()))})";
+                }
+                origin += " · launcher PHP unknown";
+            }
+            if (key.Source == PhpVersion.Id)
+            {
+                available = available.Where(v => PhpVersion.Stable(v) is { } version &&
+                    key.Name.StartsWith(version.ToString(2) + "-", StringComparison.Ordinal) &&
+                    (installed == null || version >= PhpVersion.Stable(installed))).ToArray();
+                origin += $" · Lifecycle {PhpVersion.Lifecycle(installed, DateTimeOffset.UtcNow)}";
+            }
             var verdict = ReleaseRules.Compare(key.Source, installed, rule, available, constraint);
             rows.Add(new(key, location, installed, rule, verdict, origin, entry?.CheckedAt)
             {
@@ -88,16 +131,41 @@ public sealed class ReleaseChecks(IReleaseSource source)
         var links = projects.Where(p => !p.Stale).SelectMany(p => p.Matches()
                 .Where(m => m.Link != null).Select(m => (Link: m.Link!, p.Project)))
             .ToLookup(p => p.Link.InstallationId, p => p.Project);
-        foreach (var item in Inventory.FromObservations(observations))
+        var inventory = Inventory.FromObservations(observations);
+        var now = DateTimeOffset.UtcNow;
+        var phpBuilds = inventory.Where(i => i.Id.TechnologyId == PhpVersion.Id)
+            .ToDictionary(i => i.Id, i => PhpVersion.Build(i, now));
+        foreach (var item in inventory)
         {
             var id = item.Id.TechnologyId;
-            if (id is not ("dotnet-sdk" or "dotnet-runtime" or "nodejs" or "python" or "java" or FlutterProject.Id or DartProject.Id or RustVersion.Id or GoVersion.Id or GradleVersion.Id or MavenVersion.TechnologyId)) continue;
+            if (id is not ("dotnet-sdk" or "dotnet-runtime" or "nodejs" or "python" or "java" or ComposerProject.Id or PhpVersion.Id or FlutterProject.Id or DartProject.Id or RustVersion.Id or GoVersion.Id or GradleVersion.Id or MavenVersion.TechnologyId)) continue;
             var versions = item.Evidence.Select(e => e.Version).Distinct().ToArray();
             var location = item.Id.CanonicalLocation;
             var name = id == "dotnet-runtime" ? item.Evidence[0].ComponentName ?? id : id;
             var current = versions.Length == 1 ? versions[0] : null;
             var linked = links[item.Id].DistinctBy(p => p.ProjectPath).ToArray();
-            if (id == FlutterProject.Id)
+            if (id == ComposerProject.Id)
+            {
+                var verified = item.Id.EnvironmentId == "windows" && PhpVersion.Stable(current) != null &&
+                    item.Evidence.All(e => e.Composer?.Archive == true);
+                var channel = current?.StartsWith("2.2.", StringComparison.Ordinal) == true ? "lts" : "phar";
+                foreach (var project in linked.DefaultIfEmpty())
+                    await Add(new(id, channel), location, current, project?.Php?.Composer?.Rule, verified,
+                        item.Id, project?.ProjectPath, unsupported: "Unidentified Composer archive or launcher",
+                        composerOwner: project?.Php);
+            }
+            else if (id == PhpVersion.Id)
+            {
+                var build = phpBuilds[item.Id];
+                foreach (var project in linked.DefaultIfEmpty())
+                {
+                    var php = project?.Php;
+                    await Add(new(id, build ?? "unsupported"), location, current, php?.Rule, build != null,
+                        item.Id, project?.ProjectPath, php == null ? null : php.Allows,
+                        "Unknown PHP ABI, conflicting evidence or unsupported branch");
+                }
+            }
+            else if (id == FlutterProject.Id)
             {
                 var flutter = item.Evidence[0].Flutter;
                 var supported = item.Id.EnvironmentId == "windows" && current != null && flutter is { Stable: true } &&
@@ -238,6 +306,28 @@ public sealed class ReleaseChecks(IReleaseSource source)
         foreach (var result in projects.Where(p => !p.Stale))
         {
             var project = result.Project;
+            if (project.Php is { } php)
+            {
+                if (php.Composer is { } composer && result.ComposerMatch is { Link: null } match)
+                {
+                    var channels = observations.Where(o => match.Candidates.Contains(o.Id) && o.Version != null)
+                        .Select(o => o.Version!.StartsWith("2.2.", StringComparison.Ordinal) ? "lts" : "phar").Distinct().ToArray();
+                    if (channels.Length == 0) channels = ["phar"];
+                    foreach (var channel in channels)
+                        await Add(new(ComposerProject.Id, channel), project.ProjectPath, null, composer.Rule, true,
+                            null, project.ProjectPath, composerOwner: php);
+                }
+                if (result.Match.Link == null)
+                {
+                    var profiles = phpBuilds.Where(p => result.Match.Candidates.Count == 0 ||
+                        result.Match.Candidates.Contains(p.Key)).Select(p => p.Value).Distinct().ToArray();
+                    var build = profiles is [var only] ? only : null;
+                    await Add(new(PhpVersion.Id, build ?? "unresolved"), project.ProjectPath, null, php.Rule,
+                        build != null, null, project.ProjectPath, v => php.Allows(v) == false ? false : null,
+                        "Unresolved PHP selection");
+                }
+                continue;
+            }
             if (project.Dart is { } dart)
             {
                 if (result.Match.Link == null)
@@ -316,6 +406,12 @@ public sealed class ReleaseChecks(IReleaseSource source)
         }
         return new(cache.Values.ToArray(), rows);
     }
+
+    private static Dictionary<string, Version?> ComposerPairs(IEnumerable<string> versions) =>
+        versions.Distinct().Select(s => s.Split('|')).Where(p => p.Length is 1 or 2 &&
+            PhpVersion.Stable(p[0]) != null && (p.Length == 1 || PhpVersion.Stable(p[1]) != null))
+            .GroupBy(p => p[0]).Where(g => g.Count() == 1)
+            .ToDictionary(g => g.Key, g => PhpVersion.Stable(g.First().ElementAtOrDefault(1)));
 
     // Keep archive triples in the existing string-based release cache. Reject conflicting pairs.
     private static Dictionary<string, (string Dart, string Hash)> FlutterPairs(IEnumerable<string> versions) =>

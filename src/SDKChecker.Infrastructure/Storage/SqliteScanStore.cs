@@ -141,6 +141,14 @@ public sealed class SqliteScanStore : IDesktopScanStore, IScanSettingsStore, IUp
                     environment TEXT NOT NULL, technology TEXT NOT NULL, canonical TEXT NOT NULL,
                     project TEXT NOT NULL, evidence TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS composer_observations (
+                    ordinal INTEGER PRIMARY KEY REFERENCES observations(ordinal) ON DELETE CASCADE,
+                    metadata TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS php_observations (
+                    ordinal INTEGER PRIMARY KEY REFERENCES observations(ordinal) ON DELETE CASCADE,
+                    metadata TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS flutter_observations (
                     ordinal INTEGER PRIMARY KEY REFERENCES observations(ordinal) ON DELETE CASCADE,
                     metadata TEXT NOT NULL
@@ -230,6 +238,22 @@ public sealed class SqliteScanStore : IDesktopScanStore, IScanSettingsStore, IUp
             installations.Add(row.Id);
             Insert(observation, row.Id, ("$version", row.Version), ("$observed", row.ObservedLocation),
                 ("$source", row.Source), ("$architecture", row.Architecture), ("$component", row.ComponentName));
+            if (row.Composer is { } composer)
+            {
+                using var insert = db.CreateCommand();
+                insert.Transaction = transaction;
+                insert.CommandText = "INSERT INTO composer_observations VALUES (last_insert_rowid(), $data)";
+                insert.Parameters.AddWithValue("$data", JsonSerializer.Serialize(composer));
+                insert.ExecuteNonQuery();
+            }
+            if (row.Php is { } php)
+            {
+                using var insert = db.CreateCommand();
+                insert.Transaction = transaction;
+                insert.CommandText = "INSERT INTO php_observations VALUES (last_insert_rowid(), $data)";
+                insert.Parameters.AddWithValue("$data", JsonSerializer.Serialize(php));
+                insert.ExecuteNonQuery();
+            }
             if (row.Flutter is { } flutter)
             {
                 using var insert = db.CreateCommand();
@@ -320,8 +344,10 @@ public sealed class SqliteScanStore : IDesktopScanStore, IScanSettingsStore, IUp
         var observations = new List<InstallationObservation>();
         using var rows = Command(transaction, scope, """
             SELECT environment, technology, canonical, version, observed, source, architecture, component,
-                java.jdk, java.vendor, java.jvm, rust.metadata, dart.metadata, flutter.metadata
+                java.jdk, java.vendor, java.jvm, rust.metadata, dart.metadata, flutter.metadata, php.metadata, composer.metadata
             FROM observations LEFT JOIN java_observations AS java ON java.ordinal = observations.ordinal
+            LEFT JOIN composer_observations AS composer ON composer.ordinal = observations.ordinal
+            LEFT JOIN php_observations AS php ON php.ordinal = observations.ordinal
             LEFT JOIN flutter_observations AS flutter ON flutter.ordinal = observations.ordinal
             LEFT JOIN dart_observations AS dart ON dart.ordinal = observations.ordinal
             LEFT JOIN rust_observations AS rust ON rust.ordinal = observations.ordinal
@@ -336,6 +362,8 @@ public sealed class SqliteScanStore : IDesktopScanStore, IScanSettingsStore, IUp
                 {
                     Architecture = Optional(reader, 6),
                     ComponentName = Optional(reader, 7),
+                    Composer = reader.IsDBNull(15) ? null : JsonSerializer.Deserialize<ComposerInstallation>(reader.GetString(15)),
+                    Php = reader.IsDBNull(14) ? null : JsonSerializer.Deserialize<PhpInstallation>(reader.GetString(14)),
                     Flutter = reader.IsDBNull(13) ? null : JsonSerializer.Deserialize<FlutterInstallation>(reader.GetString(13)),
                     Dart = reader.IsDBNull(12) ? null : JsonSerializer.Deserialize<DartInstallation>(reader.GetString(12)),
                     Rust = reader.IsDBNull(11) ? null : JsonSerializer.Deserialize<RustInstallation>(reader.GetString(11)),

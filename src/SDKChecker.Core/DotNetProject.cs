@@ -11,6 +11,7 @@ public record ProjectManifest(string ProjectPath, IReadOnlyList<string> TargetFr
     public DependencyReport? Dependencies { get; init; }
     public NodeProject? Node { get; init; }
     public JavaProject? Java { get; init; }
+    public PhpProject? Php { get; init; }
     public DartProject? Dart { get; init; }
     public RustProject? Rust { get; init; }
     public GoProject? Go { get; init; }

@@ -34,6 +34,16 @@ public static class ReleaseRules
     public static VersionVerdict Compare(string source, string? installed, string? declaration,
         IEnumerable<string> releases, Func<string, bool?>? constraint = null)
     {
+        if (source == ComposerProject.Id)
+        {
+            releases = releases.Where(v => PhpVersion.Stable(v) != null);
+            if (declaration != null) constraint ??= v => ComposerProject.Accepts(declaration, v);
+        }
+        if (source == PhpVersion.Id)
+        {
+            releases = releases.Where(v => PhpVersion.Stable(v) != null);
+            if (declaration != null) constraint ??= v => PhpVersion.Accepts(declaration, v);
+        }
         if (source == DartProject.Id)
         {
             releases = releases.Where(v => DartProject.Stable(v) != null);

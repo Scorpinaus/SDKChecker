@@ -28,6 +28,12 @@ public sealed partial class WorkspaceViewModel : INotifyPropertyChanged
         get => settings.PublicPackages;
         set { if (!Busy && value != PublicPackages) Select(settings with { PublicPackages = value }); }
     }
+    public string PhpZipRoots
+    {
+        get => settings.PhpZipRoots;
+        set { if (CanEdit && value != PhpZipRoots) Select(settings with { PhpZipRoots = value }); }
+    }
+
     public string MavenToolchainsPath
     {
         get => settings.MavenToolchainsPath ?? "";
@@ -112,6 +118,7 @@ public sealed partial class WorkspaceViewModel : INotifyPropertyChanged
         Changed(nameof(AllFixed));
         Changed(nameof(OnlineChecks));
         Changed(nameof(PublicPackages));
+        Changed(nameof(PhpZipRoots));
         Changed(nameof(MavenToolchainsPath));
         Changed(nameof(Locations));
         Changed(nameof(Scope));

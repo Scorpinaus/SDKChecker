@@ -54,6 +54,20 @@ public sealed class TechnologyRegistry
 
     public static TechnologyRegistry BuiltIn { get; } = new([
         new Technology(
+            Id: ComposerProject.Id,
+            DisplayName: "Composer",
+            Aliases: ["composer.exe", "composer.bat", "composer.cmd", "composer.phar"],
+            DiscoveryHints: ["PATH", @"ProgramData\ComposerSetup\bin", @"LocalAppData\ComposerSetup\bin"],
+            ProjectMarkers: ["composer.json", "composer.lock", "vendor/composer/installed.json"],
+            Capabilities: TechnologyCapabilities.InstallationDiscovery | TechnologyCapabilities.ProjectRecognition),
+        new Technology(
+            Id: PhpVersion.Id,
+            DisplayName: "PHP CLI",
+            Aliases: ["php.exe", "php-cli"],
+            DiscoveryHints: ["PATH", @"C:\php", "ZIP roots", "Laravel Herd", "PHPRC", "PHP_INI_SCAN_DIR"],
+            ProjectMarkers: ["composer.json", "*.php", "herd.yml"],
+            Capabilities: TechnologyCapabilities.InstallationDiscovery | TechnologyCapabilities.ProjectRecognition),
+        new Technology(
             Id: FlutterProject.Id,
             DisplayName: "Flutter",
             Aliases: ["flutter.bat", "fvm"],

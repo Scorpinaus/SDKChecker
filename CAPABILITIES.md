@@ -17,8 +17,8 @@
 | C/C++ · WI-025 | P MSVC, LLVM, MSYS2 | P compiler and toolset | P PATH and developer shell hints | P vcxproj, CMake | P preset, toolset and target |
 | Dart · WI-026 | I standalone, Chocolatey layouts and Flutter caches | I version file or Dart PE product version and PE architecture | I PATH order, Flutter and FVM ownership hints, U actual activation | I pubspec and literal workspace members | I unique stable SDK satisfying shared constraints |
 | Flutter · WI-027 | I Windows PATH, explicit roots and FVM cache | I cached framework, channel and revision | I PATH order and nearest scoped .fvmrc, U activation | I pubspec SDK dependency | I unique framework and bundled Dart pair |
-| PHP · WI-028 | P CLI roots and Herd | P PE and build metadata | P PATH, U server runtime | P composer.json and sources | P PHP constraints |
-| Composer · WI-029 | P launchers and PHARs | P known release hashes | P launcher order | P manifest and lock evidence | P explicit CLI requirements |
+| PHP · WI-028 | I Windows CLI, configured ZIP roots and Herd | I PE product version, architecture and evidenced TS/ABI | I PATH order and limited Herd isolation, U server runtime | I composer.json and weak PHP sources | I numeric and caret PHP rules, separate emulation |
+| Composer · WI-029 | I PATH, ComposerSetup and local PHARs | I known stable SHA-256 digests | I launcher order, U PHP activation | I shared PHP manifest owner | I explicit require.composer and simple stable constraints |
 
 Active means evidence about a specific environment. A first executable on the process PATH cannot establish IDE, shell or project behavior. A configured default can be confirmed while actual use remains unknown. See the [current implementation limits](README.md#dependencies).
 
@@ -37,14 +37,18 @@ Active means evidence about a specific environment. A first executable on the pr
 | C/C++ · WI-025 | P vcpkg manifests and local status | P LLVM, U VS and MSYS2 servicing | P toolset rules, U ABI guarantees | P | U |
 | Dart · WI-026 | I declarations, shared lock and local package mappings | I latest standalone Windows stable archive by architecture | I shared SDK constraints, U bundle upgrades | I | U |
 | Flutter · WI-027 | I shared pub declarations, lock and mappings | I Windows x64 stable archive | I framework and paired Dart constraints | I | U |
-| PHP · WI-028 | P extension requirements and ini hints | P supported Windows builds | P branch and platform rules | P | U |
-| Composer · WI-029 | P declarations, lock and installed metadata | P stable PHAR releases | P CLI, API and PHP requirements | P | U |
+| PHP · WI-028 | I ext-* declarations, INI hints and DLL inventory, U loaded state | I supported Windows ZIP metadata | I same branch, TS, compiler and architecture | I | U |
+| Composer · WI-029 | I declarations, lock and installed.json v1/v2 | I stable PHAR and 2.2 LTS metadata | I CLI and observed PHP minimum checks, U API mapping | I | U |
 
 Planned checks cover tool releases. New package feeds and full dependency solvers are outside these items. Existing package queries require approved public names. Online checks default off. Locks record selections, and local metadata supplies separate observations. Impact uses fresh project links and evaluates each owner's rule independently. Unknowns remain visible.
 
 All project dependency updates remain advisory. [Debug WinGet simulation](tests/UpdateExecution.md) exercises preview, confirmation, fake execution, verification and SQLite history. Real execution remains disabled pending separately authorized disposable Windows validation. No provider here grants update ownership.
 
 Dart checks [pub workspace](https://dart.dev/tools/pub/workspaces) membership from scanned manifests and compares [exact, caret and intersected bounds](https://dart.dev/tools/pub/versioning) on stable SDKs. YAML support is limited to literal data. Shared locks show selections. Only safe relative mappings with matching inspected local package metadata can show observed versions. The [archive](https://dart.dev/get-dart/archive) check verifies the latest stable Windows artifact by metadata. It cannot establish older compatible releases. Flutter-owned SDKs receive no standalone proposal. See [Dart review checks](tests/Dart.md).
+
+PHP compares [declared constraints](https://getcomposer.org/doc/articles/versions.md) separately from [platform emulation](https://getcomposer.org/doc/06-config.md#platform). A unique compatible CLI can be inferred. Global PATH, a literal herd.yml request and matching linked Herd site metadata remain distinct. [Configuration hints](https://www.php.net/manual/en/configuration.file.php) cannot establish activation. Manual online refresh filters the [Windows ZIP index](https://downloads.php.net/~windows/releases/) by known build evidence and [supported branch](https://www.php.net/supported-versions.php). See [PHP review checks and limitations](tests/Php.md).
+
+Composer shares the PHP project and keeps [API requirements](https://getcomposer.org/doc/articles/composer-platform-dependencies.md) separate from the CLI. A known adjacent launcher can share the identity of its [published PHAR](https://getcomposer.org/download/). Unrecognized archives remain unversioned. Package observations come only from the owner's installed.json. [Stable metadata](https://getcomposer.org/versions) supplies PHP minimums, without establishing launcher activation. See [Composer review checks and limitations](tests/Composer.md).
 
 Flutter reads existing metadata only. An exact [FVM selection](https://fvm.app/documentation/getting-started/configuration) narrows inferred matches independently of global PATH. Mutable channels, flavors and inconsistent metadata remain uncertain. [Flutter upper bounds](https://dart.dev/tools/pub/pubspec#flutter-sdk-constraints) can exclude a release for root language versions from 3.9. Earlier or unknown language versions yield uncertainty when exceeding the bound. Advisory comparisons require a matching installed revision and Dart pair in the [Windows archive](https://docs.flutter.dev/install/archive). See [Flutter review checks](tests/Flutter.md).
 

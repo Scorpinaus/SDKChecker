@@ -5,6 +5,7 @@ public sealed record ScanSettings(bool AllFixed, IReadOnlyList<string> Roots,
 {
     public bool OnlineChecks { get; init; }
     public string PublicPackages { get; init; } = "";
+    public string PhpZipRoots { get; init; } = "";
     public string? MavenToolchainsPath { get; init; }
     public static ScanSettings InventoryOnly { get; } = new(false, [], [], []);
     public static ScanSettings ForFolder(string folder) => new(false, [folder], [], []);
@@ -70,13 +71,24 @@ public sealed class DesktopScan(TechnologyRegistry registry, IProjectDiscovery p
             var id = technology.Id;
             var detector = technology.Detector ?? throw new InvalidOperationException($"Missing detector for {id}.");
             progress.Report($"Discovering {technology.DisplayName} installations…");
-            observations.AddRange(await detector.DetectAsync(EnvironmentId, token, warnings.Add));
+            observations.AddRange(detector is IPhpInventory phpInventory
+                ? await phpInventory.DetectAsync(EnvironmentId, token, warnings.Add, settings.PhpZipRoots)
+                : await detector.DetectAsync(EnvironmentId, token, warnings.Add));
         }
 
         FlutterProject.MergeBundles(observations);
         var previous = await RestoreAsync(token);
         var found = await projects.DiscoverAsync(settings, previous?.Desktop?.Projects ?? [], progress, token);
-        observations.AddRange(found.LocalInstallations);
+        var composerIds = observations.Where(o => o.Id.TechnologyId == ComposerProject.Id &&
+                o.Id.EnvironmentId == EnvironmentId).Select(o => o.Id)
+            .DistinctBy(id => id.CanonicalLocation, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(id => id.CanonicalLocation, StringComparer.OrdinalIgnoreCase);
+        foreach (var local in found.LocalInstallations)
+        {
+            token.ThrowIfCancellationRequested();
+            observations.Add(local.Composer != null && local.Id.EnvironmentId == EnvironmentId &&
+                composerIds.TryGetValue(local.Id.CanonicalLocation, out var id) ? local with { Id = id } : local);
+        }
         progress.Report($"Matching {found.Projects.Count} projects…");
         var results = new List<ProjectResult>();
         RustSettings? rust = null;
@@ -84,6 +96,16 @@ public sealed class DesktopScan(TechnologyRegistry registry, IProjectDiscovery p
         foreach (var project in found.Projects)
         {
             token.ThrowIfCancellationRequested();
+            if (project.Php is { } phpProject)
+            {
+                var isolation = (registry.Find(PhpVersion.Id)?.Detector as IPhpInventory)?.Isolation(project.ProjectPath, token);
+                var php = phpProject with { Isolation = isolation };
+                results.Add(new(project with { Php = php }, php.Match(project.ProjectPath, observations, EnvironmentId))
+                {
+                    ComposerMatch = php.Composer?.Match(project.ProjectPath, observations, EnvironmentId)
+                });
+                continue;
+            }
             if (project.Dart is { } dart)
             {
                 results.Add(dart.Resolve(project, observations, EnvironmentId));

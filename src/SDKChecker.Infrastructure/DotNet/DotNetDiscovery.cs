@@ -11,12 +11,13 @@ public static class DotNetDiscovery
     [SupportedOSPlatform("windows")]
     public static TechnologyRegistry CreateRegistry() =>
         CreateRegistry(WindowsHosts.Find, new DotNetProcess(), WindowsHosts.CanonicalPath, Node.NodeDetector.Windows(),
-            Python.PythonDetector.Windows(), Java.JavaDetector.Windows(), Maven.MavenDetector.Windows(), Gradle.GradleDetector.Windows(), Go.GoDetector.Windows(), Rust.RustDetector.Windows(), Dart.DartDetector.Windows(), new Dart.FlutterDetector(Environment.GetEnvironmentVariable, Dart.DartDetector.Inspect));
+            Python.PythonDetector.Windows(), Java.JavaDetector.Windows(), Maven.MavenDetector.Windows(), Gradle.GradleDetector.Windows(), Go.GoDetector.Windows(), Rust.RustDetector.Windows(), Dart.DartDetector.Windows(), new Dart.FlutterDetector(Environment.GetEnvironmentVariable, Dart.DartDetector.Inspect), Php.PhpDetector.Windows(), Composer.ComposerDetector.Windows());
 
     internal static TechnologyRegistry CreateRegistry(
         Func<IEnumerable<DotNetHost>> findHosts, IDotNetProcess process, Func<string, string> canonicalize, IInstallationDetector? node = null,
         IInstallationDetector? python = null, IInstallationDetector? java = null, IInstallationDetector? maven = null,
-        IInstallationDetector? gradle = null, IInstallationDetector? go = null, IInstallationDetector? rust = null, IInstallationDetector? dart = null, IInstallationDetector? flutter = null)
+        IInstallationDetector? gradle = null, IInstallationDetector? go = null, IInstallationDetector? rust = null, IInstallationDetector? dart = null, IInstallationDetector? flutter = null,
+        IInstallationDetector? php = null, IInstallationDetector? composer = null)
     {
         return new TechnologyRegistry(TechnologyRegistry.BuiltIn.Entries.Select(entry => entry.Id switch
         {
@@ -27,6 +28,8 @@ public static class DotNetDiscovery
             "python" => entry with { Detector = python },
             "nodejs" => entry with { Detector = node },
             "java" => entry with { Detector = java },
+            ComposerProject.Id => entry with { Detector = composer },
+            PhpVersion.Id => entry with { Detector = php },
             FlutterProject.Id => entry with { Detector = flutter },
             DartProject.Id => entry with { Detector = dart },
             RustVersion.Id => entry with { Detector = rust },

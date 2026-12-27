@@ -17,6 +17,7 @@ public sealed class ProjectDiscovery : IProjectDiscovery
         ".git", ".svn", ".hg", ".vs", ".venv", "venv", "bin", "obj", "node_modules",
         ".dart_tool", ".pub-cache", ".fvm", ".nuget", "vendor", "dist", "target", ".m2", ".mvn", ".gradle", "$Recycle.Bin", "System Volume Information"
     };
+    internal Composer.ComposerDetector ArchiveDetector { get; init; } = Composer.ComposerDetector.Windows();
     private readonly Func<IEnumerable<string>> fixedDrives;
     private readonly Func<DirectoryInfo, IEnumerable<FileSystemInfo>> enumerate;
 
@@ -77,6 +78,8 @@ public sealed class ProjectDiscovery : IProjectDiscovery
         var visited = new HashSet<string>(Paths);
         var timer = Stopwatch.StartNew();
         bool Excluded(string path) => excluded.Any(e => Within(path, e));
+        var archives = new Dictionary<string, string>(Paths);
+        var php = new Php.PhpProjects(Excluded, token);
         var dart = new Dart.DartProjects(Excluded, token);
         var rust = new Rust.RustProjects(Excluded, token);
         var go = new Go.GoProjects(Excluded, token);
@@ -121,6 +124,11 @@ public sealed class ProjectDiscovery : IProjectDiscovery
         {
             token.ThrowIfCancellationRequested();
             if (Excluded(root) || visited.Contains(root)) continue;
+            if (root.Split(Path.DirectorySeparatorChar).Any(p => Paths.Equals(p.TrimEnd(' ', '.'), "vendor")))
+            {
+                unscanned.Add(root);
+                continue;
+            }
             try { CheckDirectory(root); }
             catch (Exception error) when (Inaccessible(error)) { Skip(root, error.Message); continue; }
             pending.Push(root);
@@ -141,7 +149,7 @@ public sealed class ProjectDiscovery : IProjectDiscovery
                         if (entry is DirectoryInfo)
                         {
                             if (Excluded(entry.FullName)) continue;
-                            if (Ignored.Contains(entry.Name) ||
+                            if (Ignored.Contains(entry.Name) || Paths.Equals(entry.Name.TrimEnd(' ', '.'), "vendor") ||
                                 Paths.Equals(Path.GetFileName(directory), "registry") &&
                                 entry.Name.ToLowerInvariant() is "src" or "cache" or "index") { unscanned.Add(entry.FullName); continue; }
                             if ((entry.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0)
@@ -157,6 +165,14 @@ public sealed class ProjectDiscovery : IProjectDiscovery
                                  && !Excluded(entry.FullName) &&
                                  (entry.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) == 0)
                             locks.Add(entry.FullName);
+                        else if (Paths.Equals(entry.Name, "composer.phar") && !Excluded(entry.FullName))
+                            archives.TryAdd(entry.FullName, root);
+                        else if (Php.PhpProjects.Marker(entry.Name) && !Excluded(entry.FullName))
+                        {
+                            if ((entry.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) == 0)
+                                php.Observe(entry.FullName, root);
+                            else Skip(entry.FullName, "Linked or offline PHP metadata");
+                        }
                         else if (Dart.DartProjects.Marker(entry.Name) && !Excluded(entry.FullName))
                             dart.Observe(entry.FullName, root);
                         else if (Rust.RustProjects.Marker(entry.Name) && !Excluded(entry.FullName))
@@ -195,9 +211,13 @@ public sealed class ProjectDiscovery : IProjectDiscovery
             if (found.ContainsKey(pin)) continue;
             if (Excluded(pin)) { skipped.Add($"{pin} · Pinned project excluded"); continue; }
             var directory = Path.GetDirectoryName(pin)!;
+            if (directory.Split(Path.DirectorySeparatorChar).Any(p => Paths.Equals(p.TrimEnd(' ', '.'), "vendor"))) continue;
             try { CheckDirectory(directory); }
             catch (Exception error) when (Inaccessible(error)) { Skip(pin, error.Message); continue; }
-            if (Dart.DartProjects.Marker(pin)) dart.Observe(pin, directory);
+            if (Paths.Equals(Path.GetFileName(pin), "composer.json"))
+                archives.TryAdd(Path.Combine(directory, "composer.phar"), directory);
+            if (Php.PhpProjects.Marker(pin)) php.Observe(pin, directory);
+            else if (Dart.DartProjects.Marker(pin)) dart.Observe(pin, directory);
             else if (Rust.RustProjects.Marker(pin)) rust.Observe(pin, directory);
             else if (Go.GoProjects.Marker(pin)) go.Observe(pin, directory);
             else if (GradleProjects.IsMarker(pin)) gradle.Observe(pin, directory);
@@ -247,6 +267,10 @@ public sealed class ProjectDiscovery : IProjectDiscovery
             var shared = dotNetCounts.GetValueOrDefault(Path.GetDirectoryName(path)!) > 1;
             found[path] = project with { Dependencies = new DependencyReader(project, Excluded, token).Read(shared) };
         }
+        php.Collect(found, Skip);
+        var installations = local.ToList();
+        foreach (var (file, boundary) in archives)
+            if (ArchiveDetector.Local(file, boundary, Excluded, token, Skip) is { } archive) installations.Add(archive);
         dart.Collect(found, Skip);
         rust.Collect(found, Skip);
         go.Collect(found, Skip);
@@ -278,7 +302,7 @@ public sealed class ProjectDiscovery : IProjectDiscovery
         }
         var toolchains = found.Values.Any(p => p.Maven?.JdkRequests.Count > 0)
             ? maven.ReadToolchains(settings.MavenToolchainsPath, skipped.Add) : [];
-        return new(found.Values.ToArray(), stale, skipped) { LocalInstallations = local, MavenToolchains = toolchains };
+        return new(found.Values.ToArray(), stale, skipped) { LocalInstallations = installations, MavenToolchains = toolchains };
     }
 
     private static bool HasSkippedAncestor(string path, HashSet<string> skipped)
