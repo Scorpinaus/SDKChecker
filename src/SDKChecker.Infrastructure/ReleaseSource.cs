@@ -23,6 +23,7 @@ public sealed class ReleaseSource : IReleaseSource
         async Task<string> Get(string url)
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            if (key.Source == CppProject.Id) request.Headers.UserAgent.ParseAdd("SDKChecker/1.0");
             if (key.Source == "npm") request.Headers.Accept.ParseAdd("application/vnd.npm.install-v1+json");
             using var response = await client.SendAsync(request, timeout.Token);
             response.EnsureSuccessStatusCode();
@@ -31,6 +32,26 @@ public sealed class ReleaseSource : IReleaseSource
 
         try
         {
+            if (key.Source == CppProject.Id)
+            {
+                var suffix = name switch
+                {
+                    "llvm-windows-x64" => "win64",
+                    "llvm-windows-x86" => "win32",
+                    "llvm-windows-arm64" => "woa64",
+                    _ => null
+                };
+                if (suffix == null) return [];
+                using var llvm = JsonDocument.Parse(await Get("https://api.github.com/repos/llvm/llvm-project/releases/latest"),
+                    new JsonDocumentOptions { AllowDuplicateProperties = false });
+                var release = llvm.RootElement;
+                if (release.GetProperty("draft").GetBoolean() || release.GetProperty("prerelease").GetBoolean()) return [];
+                var tag = release.GetProperty("tag_name").GetString();
+                if (tag?.StartsWith("llvmorg-", StringComparison.Ordinal) != true || !CppProject.Stable(tag[8..])) return [];
+                var version = tag[8..];
+                return release.GetProperty("assets").EnumerateArray().Any(a =>
+                    a.GetProperty("name").GetString() == $"LLVM-{version}-{suffix}.exe") ? [version] : [];
+            }
             if (key.Source == ComposerProject.Id)
             {
                 if (name is not ("phar" or "lts")) return [];

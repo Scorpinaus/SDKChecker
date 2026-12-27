@@ -34,6 +34,7 @@ public static class ReleaseRules
     public static VersionVerdict Compare(string source, string? installed, string? declaration,
         IEnumerable<string> releases, Func<string, bool?>? constraint = null)
     {
+        if (source == CppProject.Id) releases = releases.Where(CppProject.Stable);
         if (source == ComposerProject.Id)
         {
             releases = releases.Where(v => PhpVersion.Stable(v) != null);

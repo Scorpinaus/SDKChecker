@@ -14,7 +14,7 @@ public sealed class ProjectDiscovery : IProjectDiscovery
     private static readonly StringComparer Paths = StringComparer.OrdinalIgnoreCase;
     private static readonly HashSet<string> Ignored = new(Paths)
     {
-        ".git", ".svn", ".hg", ".vs", ".venv", "venv", "bin", "obj", "node_modules",
+        "CMakeFiles", "vcpkg_installed", ".git", ".svn", ".hg", ".vs", ".venv", "venv", "bin", "obj", "node_modules",
         ".dart_tool", ".pub-cache", ".fvm", ".nuget", "vendor", "dist", "target", ".m2", ".mvn", ".gradle", "$Recycle.Bin", "System Volume Information"
     };
     internal Composer.ComposerDetector ArchiveDetector { get; init; } = Composer.ComposerDetector.Windows();
@@ -44,6 +44,8 @@ public sealed class ProjectDiscovery : IProjectDiscovery
 
     private static void CheckDirectory(string path)
     {
+        if (path.Split(Path.DirectorySeparatorChar).Any(p => p.TrimEnd(' ', '.').ToLowerInvariant() is "cmakefiles" or "vcpkg_installed"))
+            throw new IOException("Generated C/C++ tree excluded.");
         if (path.Split(Path.DirectorySeparatorChar).Contains(".fvm", Paths))
             throw new IOException("FVM directory excluded.");
         for (var directory = new DirectoryInfo(path); directory != null; directory = directory.Parent)
@@ -79,6 +81,7 @@ public sealed class ProjectDiscovery : IProjectDiscovery
         var timer = Stopwatch.StartNew();
         bool Excluded(string path) => excluded.Any(e => Within(path, e));
         var archives = new Dictionary<string, string>(Paths);
+        var cpp = new Cpp.CppProjects(Excluded, token);
         var php = new Php.PhpProjects(Excluded, token);
         var dart = new Dart.DartProjects(Excluded, token);
         var rust = new Rust.RustProjects(Excluded, token);
@@ -167,6 +170,8 @@ public sealed class ProjectDiscovery : IProjectDiscovery
                             locks.Add(entry.FullName);
                         else if (Paths.Equals(entry.Name, "composer.phar") && !Excluded(entry.FullName))
                             archives.TryAdd(entry.FullName, root);
+                        else if (Cpp.CppProjects.Marker(entry.Name) && !Excluded(entry.FullName))
+                            cpp.Observe(entry.FullName, root);
                         else if (Php.PhpProjects.Marker(entry.Name) && !Excluded(entry.FullName))
                         {
                             if ((entry.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) == 0)
@@ -216,7 +221,8 @@ public sealed class ProjectDiscovery : IProjectDiscovery
             catch (Exception error) when (Inaccessible(error)) { Skip(pin, error.Message); continue; }
             if (Paths.Equals(Path.GetFileName(pin), "composer.json"))
                 archives.TryAdd(Path.Combine(directory, "composer.phar"), directory);
-            if (Php.PhpProjects.Marker(pin)) php.Observe(pin, directory);
+            if (Cpp.CppProjects.Marker(pin)) cpp.Observe(pin, directory);
+            else if (Php.PhpProjects.Marker(pin)) php.Observe(pin, directory);
             else if (Dart.DartProjects.Marker(pin)) dart.Observe(pin, directory);
             else if (Rust.RustProjects.Marker(pin)) rust.Observe(pin, directory);
             else if (Go.GoProjects.Marker(pin)) go.Observe(pin, directory);
@@ -267,6 +273,7 @@ public sealed class ProjectDiscovery : IProjectDiscovery
             var shared = dotNetCounts.GetValueOrDefault(Path.GetDirectoryName(path)!) > 1;
             found[path] = project with { Dependencies = new DependencyReader(project, Excluded, token).Read(shared) };
         }
+        cpp.Collect(found, Skip);
         php.Collect(found, Skip);
         var installations = local.ToList();
         foreach (var (file, boundary) in archives)

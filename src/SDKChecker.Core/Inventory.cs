@@ -27,6 +27,7 @@ public sealed record InstallationObservation(
 {
     public string? Architecture { get; init; }
     public string? ComponentName { get; init; }
+    public CppInstallation? Cpp { get; init; }
     public ComposerInstallation? Composer { get; init; }
     public PhpInstallation? Php { get; init; }
     public FlutterInstallation? Flutter { get; init; }

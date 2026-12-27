@@ -56,6 +56,7 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
         var pythonCount = inventory.Count(i => i.Id.TechnologyId == "python");
         var nodeCount = inventory.Count(i => i.Id.TechnologyId == "nodejs");
         var javaCount = inventory.Count(i => i.Id.TechnologyId == "java");
+        var cppCount = inventory.Count(i => i.Id.TechnologyId == CppProject.Id);
         var composerCount = inventory.Count(i => i.Id.TechnologyId == ComposerProject.Id);
         var phpCount = inventory.Count(i => i.Id.TechnologyId == PhpVersion.Id);
         var flutterCount = inventory.Count(i => i.Id.TechnologyId == FlutterProject.Id);
@@ -70,13 +71,14 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
             settings.AllFixed ? "Fixed drives and selected locations" : $"{settings.Roots.Count} folders · {settings.Pins.Count} pins";
         var stale = results.Count(r => r.Stale);
         var skipped = snapshot?.Desktop?.Skipped ?? [];
-        Summary = snapshot == null ? "Choose Refresh to discover Windows .NET, Node.js, Python, Java, Gradle, Dart, Flutter, PHP, Composer, Rust, Go and Maven installations." :
+        Summary = snapshot == null ? "Choose Refresh to discover Windows .NET, Node.js, Python, Java, Gradle, Dart, Flutter, PHP, Composer, C/C++, Rust, Go and Maven installations." :
             string.Join(" · ", new[] {
                 $"{sdkCount} SDKs", $"{inventory.Count(i => i.Id.TechnologyId == "dotnet-runtime")} runtimes",
                 nodeCount > 0 ? $"{nodeCount} Node.js" : null, pythonCount > 0 ? $"{pythonCount} Python" : null,
                 javaCount > 0 ? $"{javaCount} Java" : null, mavenCount > 0 ? $"{mavenCount} Maven" : null,
                 gradleCount > 0 ? $"{gradleCount} Gradle" : null, goCount > 0 ? $"{goCount} Go" : null,
                 rustCount > 0 ? $"{rustCount} Rust" : null, dartCount > 0 ? $"{dartCount} Dart" : null,
+                cppCount > 0 ? $"{cppCount} C/C++" : null,
                 composerCount > 0 ? $"{composerCount} Composer" : null,
                 phpCount > 0 ? $"{phpCount} PHP" : null,
                 flutterCount > 0 ? $"{flutterCount} Flutter" : null, $"{results.Count - stale} projects"
@@ -84,15 +86,18 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
         LastScan = snapshot == null ? "No successful scan yet" :
             $"Last scan   {snapshot.CompletedAt.ToLocalTime():G}\n{stale} stale · {skipped.Count} skipped · {scope}";
         InstalledHeading = inventory.Count > 0 ? "Windows installations" :
-            snapshot == null ? "Refresh to list SDKs, runtimes, Node.js, Python, Java, Gradle, Dart, Flutter, PHP, Composer, Rust, Go and Maven." : "No SDKs, runtimes, Node.js, Python, Java, Gradle, Dart, Flutter, PHP, Composer, Rust, Go or Maven found.";
+            snapshot == null ? "Refresh to list SDKs, runtimes, Node.js, Python, Java, Gradle, Dart, Flutter, PHP, Composer, C/C++, Rust, Go and Maven." : "No SDKs, runtimes, Node.js, Python, Java, Gradle, Dart, Flutter, PHP, Composer, C/C++, Rust, Go or Maven found.";
         ProjectsHeading = results.Count > 0 ? "Project requirements" :
             snapshot?.Desktop?.Folder == null && settings == null ? "Choose a folder, then Refresh to inspect its project files." :
-            "No .csproj, .fsproj, .vbproj, package.json, pyproject.toml, requirements.txt, pom.xml, Gradle scripts, Cargo.toml, pubspec.yaml, composer.json, PHP sources, go.mod, go.work or Java sources in scope.";
+            "No .csproj, .fsproj, .vbproj, package.json, pyproject.toml, requirements.txt, pom.xml, Gradle scripts, Cargo.toml, pubspec.yaml, composer.json, PHP sources, go.mod, go.work, C/C++ markers or Java sources in scope.";
         Installed = inventory.Select(i =>
         {
             var evidence = i.Evidence.Select(e => i.Id.TechnologyId is MavenVersion.TechnologyId or GradleVersion.Id
                 ? $"Observed {(i.Id.TechnologyId == GradleVersion.Id ? "Gradle" : "Maven")} {e.Version} · {e.Source}\n{e.ObservedLocation}"
                 : $"{e.Version} · {e.Architecture ?? "Unknown architecture"} · {e.Source}\n{e.ObservedLocation}");
+            if (i.Evidence[0].Cpp is { } compiler)
+                evidence = evidence.Prepend($"{compiler.Owner} · {compiler.System} · host {compiler.Host} · target {compiler.Target}" +
+                    (compiler.Family == "MSVC" ? $" · VS {compiler.InstanceVersion ?? "unknown"} · {compiler.Toolset} toolset {compiler.ToolsetVersion}" : ""));
             if (i.Id.TechnologyId == ComposerProject.Id)
                 evidence = i.Evidence.Select(e => $"{e.Source} · " +
                     (e.Version == null ? "unknown version" : $"stable PHAR SHA-256 match · {e.Version}") +
@@ -136,6 +141,19 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
             var candidates = r.Match.Candidates.Select(c => $"\n{(r.Match.Link == null ? "Candidate" : confidence + " SDK")} · {c.CanonicalLocation}");
             var pinned = p.Gradle?.Files.Any(f => pins?.Contains(f) == true) == true || pins?.Contains(p.ProjectPath) == true || p.Java?.Sources.Any(s => pins?.Contains(s) == true) == true;
             var prefix = (r.Stale ? "Stale · " : "") + (pinned ? "Pinned · " : "");
+            if (p.Cpp is { } cpp)
+            {
+                var lines = new List<string>();
+                foreach (var match in r.AdditionalCppMatches.Prepend(r.Match))
+                {
+                    lines.Add($"Declared · {match.Evidence}");
+                    foreach (var id in match.Candidates)
+                        lines.Add($"{(match.Link == null ? "Candidate" : "Inferred")} · {(r.Stale ? null : versions.GetValueOrDefault(id)) ?? "unknown"} · {id.CanonicalLocation}");
+                }
+                lines.AddRange(cpp.Declarations.Select(d => $"Declared · {d}"));
+                lines.AddRange(VcpkgObservations(p, cpp));
+                return new($"{prefix}{(r.AdditionalCppMatches.Count == 0 ? confidence : "Multiple configurations")} · C/C++ · {p.ProjectPath}", string.Join("\n", lines));
+            }
             if (p.Php is { } php)
             {
                 var lines = new List<string> { $"Declared · {r.Match.Evidence}", $"PHP sources · {php.Sources}" };
@@ -267,6 +285,7 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
         FilteredDependencies = Dependencies;
         Warnings = Projects.Where((_, index) => results[index].Stale || results[index].Project.Node?.Warning != null ||
                 results[index].Project.Python?.Issues.Count > 0 || results[index].Project.Java?.Issues.Count > 0 ||
+                results[index].AdditionalCppMatches.Any(m => m.Link == null) ||
                 results[index].ComposerMatch is { Link: null } ||
                 results[index].Project.Php?.Composer?.Dependencies().Any(d => d.Status is "Conflict" or "Missing") == true ||
                 results[index].Project.Php?.PlatformConflict == true ||
@@ -387,7 +406,8 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
                 else if (row.ProjectPath == null) lines.Add("Unknown · no linked projects in this scan.");
                 else lines.Add(row.Impact);
                 var compatible = row.Rule == null ? "unknown" : v.Compatible ?? "unknown";
-                lines.Add($"Version status · {v.Status} · Observed {row.Installed ?? "unknown"} · Latest stable {v.LatestStable ?? "unknown"} · Compatible {compatible}");
+                var proposalLabel = key is { Source: CppProject.Id, Name: "simulated-toolset" } ? "Proposed family" : "Latest stable";
+                lines.Add($"Version status · {v.Status} · Observed {row.Installed ?? "unknown"} · {proposalLabel} {v.LatestStable ?? "unknown"} · Compatible {compatible}");
                 if (row.Impact == null || v.LatestStable == null)
                     lines.Add($"Rule · {row.Rule ?? "No constraint applied"}");
             }
@@ -402,6 +422,11 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
                 { PreviewTarget = preview.Target };
         }
     }
+
+    private static IEnumerable<string> VcpkgObservations(ProjectManifest project, CppProject cpp) =>
+        System.IO.Path.GetFileName(project.ProjectPath).Equals("vcpkg.json", StringComparison.OrdinalIgnoreCase)
+            ? cpp.Observations.Select(o => $"Observed · {o}").DefaultIfEmpty("Local installation unverified")
+            : [];
 
     private static string ComposerEvidence(ComposerDependency package) =>
         $"{package.Status} · {package.Name}" +
@@ -418,6 +443,13 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
     private static IEnumerable<ResultCard> DependencyCards(ProjectResult result)
     {
         var p = result.Project;
+        if (p.Cpp is { } cpp)
+        {
+            if (System.IO.Path.GetFileName(p.ProjectPath).Equals("vcpkg.json", StringComparison.OrdinalIgnoreCase))
+                yield return new($"{(result.Stale ? "Stale · " : "")}vcpkg · {p.ProjectPath}",
+                    string.Join("\n", cpp.Declarations.Select(d => $"Declared · {d}").Concat(VcpkgObservations(p, cpp))));
+            yield break;
+        }
         if (p.Php is { } php)
         {
             if (php.Composer is { } composer)

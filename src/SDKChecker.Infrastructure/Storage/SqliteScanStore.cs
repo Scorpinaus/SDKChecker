@@ -141,6 +141,10 @@ public sealed class SqliteScanStore : IDesktopScanStore, IScanSettingsStore, IUp
                     environment TEXT NOT NULL, technology TEXT NOT NULL, canonical TEXT NOT NULL,
                     project TEXT NOT NULL, evidence TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS cpp_observations (
+                    ordinal INTEGER PRIMARY KEY REFERENCES observations(ordinal) ON DELETE CASCADE,
+                    metadata TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS composer_observations (
                     ordinal INTEGER PRIMARY KEY REFERENCES observations(ordinal) ON DELETE CASCADE,
                     metadata TEXT NOT NULL
@@ -238,6 +242,14 @@ public sealed class SqliteScanStore : IDesktopScanStore, IScanSettingsStore, IUp
             installations.Add(row.Id);
             Insert(observation, row.Id, ("$version", row.Version), ("$observed", row.ObservedLocation),
                 ("$source", row.Source), ("$architecture", row.Architecture), ("$component", row.ComponentName));
+            if (row.Cpp is { } cpp)
+            {
+                using var insert = db.CreateCommand();
+                insert.Transaction = transaction;
+                insert.CommandText = "INSERT INTO cpp_observations VALUES (last_insert_rowid(), $data)";
+                insert.Parameters.AddWithValue("$data", JsonSerializer.Serialize(cpp));
+                insert.ExecuteNonQuery();
+            }
             if (row.Composer is { } composer)
             {
                 using var insert = db.CreateCommand();
@@ -344,8 +356,9 @@ public sealed class SqliteScanStore : IDesktopScanStore, IScanSettingsStore, IUp
         var observations = new List<InstallationObservation>();
         using var rows = Command(transaction, scope, """
             SELECT environment, technology, canonical, version, observed, source, architecture, component,
-                java.jdk, java.vendor, java.jvm, rust.metadata, dart.metadata, flutter.metadata, php.metadata, composer.metadata
+                java.jdk, java.vendor, java.jvm, rust.metadata, dart.metadata, flutter.metadata, php.metadata, composer.metadata, cpp.metadata
             FROM observations LEFT JOIN java_observations AS java ON java.ordinal = observations.ordinal
+            LEFT JOIN cpp_observations AS cpp ON cpp.ordinal = observations.ordinal
             LEFT JOIN composer_observations AS composer ON composer.ordinal = observations.ordinal
             LEFT JOIN php_observations AS php ON php.ordinal = observations.ordinal
             LEFT JOIN flutter_observations AS flutter ON flutter.ordinal = observations.ordinal
@@ -362,6 +375,7 @@ public sealed class SqliteScanStore : IDesktopScanStore, IScanSettingsStore, IUp
                 {
                     Architecture = Optional(reader, 6),
                     ComponentName = Optional(reader, 7),
+                    Cpp = reader.IsDBNull(16) ? null : JsonSerializer.Deserialize<CppInstallation>(reader.GetString(16)),
                     Composer = reader.IsDBNull(15) ? null : JsonSerializer.Deserialize<ComposerInstallation>(reader.GetString(15)),
                     Php = reader.IsDBNull(14) ? null : JsonSerializer.Deserialize<PhpInstallation>(reader.GetString(14)),
                     Flutter = reader.IsDBNull(13) ? null : JsonSerializer.Deserialize<FlutterInstallation>(reader.GetString(13)),

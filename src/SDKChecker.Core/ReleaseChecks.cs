@@ -131,6 +131,10 @@ public sealed class ReleaseChecks(IReleaseSource source)
         var links = projects.Where(p => !p.Stale).SelectMany(p => p.Matches()
                 .Where(m => m.Link != null).Select(m => (Link: m.Link!, p.Project)))
             .ToLookup(p => p.Link.InstallationId, p => p.Project);
+        var cppLinks = projects.Where(p => !p.Stale && p.Project.Cpp != null)
+            .SelectMany(p => p.Project.Cpp!.Configurations.Zip(p.AdditionalCppMatches.Prepend(p.Match)))
+            .Where(pair => pair.Second.Link != null)
+            .ToLookup(pair => (pair.Second.Link!.InstallationId, pair.Second.Link.ProjectPath), pair => pair.First);
         var inventory = Inventory.FromObservations(observations);
         var now = DateTimeOffset.UtcNow;
         var phpBuilds = inventory.Where(i => i.Id.TechnologyId == PhpVersion.Id)
@@ -138,13 +142,27 @@ public sealed class ReleaseChecks(IReleaseSource source)
         foreach (var item in inventory)
         {
             var id = item.Id.TechnologyId;
-            if (id is not ("dotnet-sdk" or "dotnet-runtime" or "nodejs" or "python" or "java" or ComposerProject.Id or PhpVersion.Id or FlutterProject.Id or DartProject.Id or RustVersion.Id or GoVersion.Id or GradleVersion.Id or MavenVersion.TechnologyId)) continue;
+            if (id is not ("dotnet-sdk" or "dotnet-runtime" or "nodejs" or "python" or "java" or CppProject.Id or ComposerProject.Id or PhpVersion.Id or FlutterProject.Id or DartProject.Id or RustVersion.Id or GoVersion.Id or GradleVersion.Id or MavenVersion.TechnologyId)) continue;
             var versions = item.Evidence.Select(e => e.Version).Distinct().ToArray();
             var location = item.Id.CanonicalLocation;
             var name = id == "dotnet-runtime" ? item.Evidence[0].ComponentName ?? id : id;
             var current = versions.Length == 1 ? versions[0] : null;
             var linked = links[item.Id].DistinctBy(p => p.ProjectPath).ToArray();
-            if (id == ComposerProject.Id)
+            if (id == CppProject.Id)
+            {
+                var build = item.Evidence.Select(e => e.Cpp).Distinct().ToArray() is [CppInstallation single] ? single : null;
+                var channel = item.Id.EnvironmentId == "windows" && CppProject.Stable(current) ? build?.Channel : null;
+                foreach (var project in linked.DefaultIfEmpty())
+                {
+                    var configs = project == null ? [] : cppLinks[(item.Id, project.ProjectPath)].ToArray();
+                    var rule = configs.Length == 0 ? null : string.Join(" / ", configs.Select(c => c.Rule));
+                    await Add(new(id, channel ?? "unsupported"), location, current, rule, channel != null,
+                        item.Id, project?.ProjectPath, _ => project == null ? true :
+                            configs.Length == 0 || build == null ? null : configs.All(c => c.Allows(build) == true),
+                        $"{build?.Owner ?? "Unknown owner"} · unsupported servicing or compiler build");
+                }
+            }
+            else if (id == ComposerProject.Id)
             {
                 var verified = item.Id.EnvironmentId == "windows" && PhpVersion.Stable(current) != null &&
                     item.Evidence.All(e => e.Composer?.Archive == true);
@@ -306,6 +324,7 @@ public sealed class ReleaseChecks(IReleaseSource source)
         foreach (var result in projects.Where(p => !p.Stale))
         {
             var project = result.Project;
+            if (project.Cpp != null) continue;
             if (project.Php is { } php)
             {
                 if (php.Composer is { } composer && result.ComposerMatch is { Link: null } match)

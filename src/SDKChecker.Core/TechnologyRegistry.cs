@@ -53,6 +53,10 @@ public sealed class TechnologyRegistry
     public Technology? Find(string idOrAlias) => byName.GetValueOrDefault(idOrAlias);
 
     public static TechnologyRegistry BuiltIn { get; } = new([
+        new Technology(CppProject.Id, "C/C++", ["c++", "msvc", "cl.exe", "clang", "gcc"],
+            ["Visual Studio Installer", "LLVM", "MSYS2", "PATH", "VCToolsInstallDir", "MSYSTEM"],
+            ["*.vcxproj", "CMakePresets.json", "CMakeLists.txt", "vcpkg.json", "*.c", "*.cpp", "*.cc", "*.cxx"],
+            TechnologyCapabilities.InstallationDiscovery | TechnologyCapabilities.ProjectRecognition),
         new Technology(
             Id: ComposerProject.Id,
             DisplayName: "Composer",

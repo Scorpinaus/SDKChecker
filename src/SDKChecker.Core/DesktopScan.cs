@@ -96,6 +96,11 @@ public sealed class DesktopScan(TechnologyRegistry registry, IProjectDiscovery p
         foreach (var project in found.Projects)
         {
             token.ThrowIfCancellationRequested();
+            if (project.Cpp is { } cpp)
+            {
+                results.Add(cpp.Resolve(project, observations, EnvironmentId));
+                continue;
+            }
             if (project.Php is { } phpProject)
             {
                 var isolation = (registry.Find(PhpVersion.Id)?.Detector as IPhpInventory)?.Isolation(project.ProjectPath, token);

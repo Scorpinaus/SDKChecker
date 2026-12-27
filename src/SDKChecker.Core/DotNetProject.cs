@@ -14,6 +14,7 @@ public record ProjectManifest(string ProjectPath, IReadOnlyList<string> TargetFr
     public PhpProject? Php { get; init; }
     public DartProject? Dart { get; init; }
     public RustProject? Rust { get; init; }
+    public CppProject? Cpp { get; init; }
     public GoProject? Go { get; init; }
     public GradleProject? Gradle { get; init; }
     public MavenProject? Maven { get; init; }

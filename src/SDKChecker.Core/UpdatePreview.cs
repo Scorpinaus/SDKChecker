@@ -17,6 +17,8 @@ public sealed record UpdatePreview(WinGetTarget? Target, string Guidance)
             return new(null, "Advisory only · Review the manifest and lockfile with the project's package manager.");
         if (row.Target?.TechnologyId == "java" || row.Key.Source == JavaReleaseChannel.Source)
             return new(null, "Advisory only · An MSI can replace an existing patch and change aliases. Review vendor, license and installer choice manually.");
+        if (row.Target?.TechnologyId == CppProject.Id || row.Key.Source == CppProject.Id)
+            return new(null, "Advisory only · Review ABI, runtime, target and Windows SDK changes with the installation owner.");
         if (row.Target?.TechnologyId == ComposerProject.Id || row.Key.Source == ComposerProject.Id)
             return new(null, "Advisory only · Verify ownership before self-update, which can replace the PHAR. Package updates can rewrite locks and execute scripts or plugins.");
         if (row.Target?.TechnologyId == PhpVersion.Id || row.Key.Source == PhpVersion.Id)
