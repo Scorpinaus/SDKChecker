@@ -81,8 +81,13 @@ public class ShellTests
         var build = new ProjectManifest(path + "settings.gradle.kts", [], null, null)
             { Gradle = new([], [":child"], "8.5", "bin", false, null, null, [17], false, [new("runtimeClasspath", "a:b", "1.0", true)], []) };
         var gradleResult = GradleMatcher.Resolve(build, "windows", [gradle], default);
-        var results = new ScanView(new("test", DateTimeOffset.Now, DateTimeOffset.Now, [row, java, maven, gradle], [])
-            { Desktop = new(path, [new(project, match), new(module, javaMatch), new(pom, mavenMatch), gradleResult])
+        var go = new InstallationObservation(new("windows", "go", path + "Go"), "1.21.9", path + "go.exe", GoVersion.FirstPath)
+            { ComponentName = "Go", Architecture = "amd64" };
+        var app = new ProjectManifest(path + "go.mod", [], null, null)
+            { Go = new("fixture/app", new("1.22.0", "go1.22.3", false), [], [new("checksum only", "fixture/lib", "v1.0.0")], []) };
+        var goResult = new ProjectResult(app, new(SdkMatchStatus.Unavailable, "1.21.9 fails minimum 1.22.0", [], null));
+        var results = new ScanView(new("test", DateTimeOffset.Now, DateTimeOffset.Now, [row, java, maven, gradle, go], [])
+            { Desktop = new(path, [new(project, match), new(module, javaMatch), new(pom, mavenMatch), gradleResult, goResult])
                 {
                     Releases = new([], [new(new("dotnet-sdk", "dotnet-sdk"), path, row.Version, null,
                         new(VersionStatus.Outdated, "11.0.100", "11.0.100"), "Offline · cached", DateTimeOffset.Now),
@@ -92,6 +97,9 @@ public class ShellTests
                         new(GradleVersion.Current, gradle.ObservedLocation, gradle.Version, build.Gradle.Rule,
                             new(VersionStatus.Incompatible, "9.9.4", null), "Disabled · cached", DateTimeOffset.Now)
                             { Target = gradle.Id, ProjectPath = build.ProjectPath, Impact = "Incompatible · wrapper 8.5 excludes 9.9.4" },
+                        new(new("go", "amd64"), app.ProjectPath, null, app.Go.Rule,
+                            new(VersionStatus.Unknown, "1.22.4", "1.22.4"), "Disabled · cached", DateTimeOffset.Now)
+                            { ProjectPath = app.ProjectPath, Impact = "Allowed by rule · go 1.22.0 accepts 1.22.4" },
                         new(MavenVersion.Stable3, maven.ObservedLocation, maven.Version, pom.Maven.VersionRule,
                             new(VersionStatus.Incompatible, "3.10.3", null), "Disabled · cached", DateTimeOffset.Now)
                             { Target = maven.Id, ProjectPath = pom.ProjectPath, Impact = "Incompatible · wrapper 3.9.6 excludes 3.10.3" }])
@@ -108,7 +116,7 @@ public class ShellTests
                 root.Arrange(new Rect(size));
                 root.UpdateLayout();
                 var list = ((DockPanel)tabs.SelectedContent).Children.OfType<ListBox>().Single();
-                Assert.Equal(4, list.Items.Count);
+                Assert.Equal(5, list.Items.Count);
                 Assert.True(list.ActualHeight > 0, $"No room for list in tab {i} at {size}");
                 Assert.InRange(list.ActualWidth, 1, size.Width);
                 Assert.Equal(ScrollBarVisibility.Disabled, ScrollViewer.GetHorizontalScrollBarVisibility(list));

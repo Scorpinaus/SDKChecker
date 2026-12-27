@@ -21,16 +21,23 @@ internal static class JavaMetadata
         return new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(bytes, 0, count).TrimStart('\uFEFF');
     }
 
-    internal static JavaBinary? Inspect(string file)
+    internal static bool TryExecutableArchitecture(string file, out string? architecture)
     {
         using var stream = File.OpenRead(file);
         using var pe = new PEReader(stream);
+        architecture = null;
         var flags = pe.PEHeaders.CoffHeader.Characteristics;
-        if (pe.PEHeaders.PEHeader == null || !flags.HasFlag(Characteristics.ExecutableImage) || flags.HasFlag(Characteristics.Dll)) return null;
-        var architecture = pe.PEHeaders.CoffHeader.Machine switch
+        if (pe.PEHeaders.PEHeader == null || !flags.HasFlag(Characteristics.ExecutableImage) || flags.HasFlag(Characteristics.Dll)) return false;
+        architecture = pe.PEHeaders.CoffHeader.Machine switch
         {
             Machine.Amd64 => "x64", Machine.I386 => "x86", Machine.Arm64 => "arm64", _ => null
         };
+        return true;
+    }
+
+    internal static JavaBinary? Inspect(string file)
+    {
+        if (!TryExecutableArchitecture(file, out var architecture)) return null;
         var info = FileVersionInfo.GetVersionInfo(file);
         var java = info.ProductName?.StartsWith("Java(TM)", StringComparison.OrdinalIgnoreCase) == true ||
             info.ProductName?.StartsWith("OpenJDK", StringComparison.OrdinalIgnoreCase) == true;

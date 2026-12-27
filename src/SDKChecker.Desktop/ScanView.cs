@@ -56,6 +56,10 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
         var pythonCount = inventory.Count(i => i.Id.TechnologyId == "python");
         var nodeCount = inventory.Count(i => i.Id.TechnologyId == "nodejs");
         var javaCount = inventory.Count(i => i.Id.TechnologyId == "java");
+        var flutterCount = inventory.Count(i => i.Id.TechnologyId == FlutterProject.Id);
+        var dartCount = inventory.Count(i => i.Id.TechnologyId == DartProject.Id);
+        var rustCount = inventory.Count(i => i.Id.TechnologyId == RustVersion.Id);
+        var goCount = inventory.Count(i => i.Id.TechnologyId == GoVersion.Id);
         var gradleCount = inventory.Count(i => i.Id.TechnologyId == GradleVersion.Id);
         var mavenCount = inventory.Count(i => i.Id.TechnologyId == MavenVersion.TechnologyId);
         var settings = snapshot?.Desktop?.Settings;
@@ -64,20 +68,36 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
             settings.AllFixed ? "Fixed drives and selected locations" : $"{settings.Roots.Count} folders · {settings.Pins.Count} pins";
         var stale = results.Count(r => r.Stale);
         var skipped = snapshot?.Desktop?.Skipped ?? [];
-        Summary = snapshot == null ? "Choose Refresh to discover Windows .NET, Node.js, Python, Java, Gradle and Maven installations." :
-            $"{sdkCount} SDKs · {inventory.Count - sdkCount - nodeCount - pythonCount - javaCount - mavenCount - gradleCount} runtimes · {nodeCount} Node.js · {pythonCount} Python · {javaCount} Java · {mavenCount} Maven · {gradleCount} Gradle · {results.Count - stale} projects";
+        Summary = snapshot == null ? "Choose Refresh to discover Windows .NET, Node.js, Python, Java, Gradle, Dart, Flutter, Rust, Go and Maven installations." :
+            string.Join(" · ", new[] {
+                $"{sdkCount} SDKs", $"{inventory.Count(i => i.Id.TechnologyId == "dotnet-runtime")} runtimes",
+                nodeCount > 0 ? $"{nodeCount} Node.js" : null, pythonCount > 0 ? $"{pythonCount} Python" : null,
+                javaCount > 0 ? $"{javaCount} Java" : null, mavenCount > 0 ? $"{mavenCount} Maven" : null,
+                gradleCount > 0 ? $"{gradleCount} Gradle" : null, goCount > 0 ? $"{goCount} Go" : null,
+                rustCount > 0 ? $"{rustCount} Rust" : null, dartCount > 0 ? $"{dartCount} Dart" : null,
+                flutterCount > 0 ? $"{flutterCount} Flutter" : null, $"{results.Count - stale} projects"
+            }.OfType<string>());
         LastScan = snapshot == null ? "No successful scan yet" :
             $"Last scan   {snapshot.CompletedAt.ToLocalTime():G}\n{stale} stale · {skipped.Count} skipped · {scope}";
         InstalledHeading = inventory.Count > 0 ? "Windows installations" :
-            snapshot == null ? "Refresh to list SDKs, runtimes, Node.js, Python, Java, Gradle and Maven." : "No SDKs, runtimes, Node.js, Python, Java, Gradle or Maven found.";
+            snapshot == null ? "Refresh to list SDKs, runtimes, Node.js, Python, Java, Gradle, Dart, Flutter, Rust, Go and Maven." : "No SDKs, runtimes, Node.js, Python, Java, Gradle, Dart, Flutter, Rust, Go or Maven found.";
         ProjectsHeading = results.Count > 0 ? "Project requirements" :
             snapshot?.Desktop?.Folder == null && settings == null ? "Choose a folder, then Refresh to inspect its project files." :
-            "No .csproj, .fsproj, .vbproj, package.json, pyproject.toml, requirements.txt, pom.xml, Gradle scripts or Java sources in scope.";
+            "No .csproj, .fsproj, .vbproj, package.json, pyproject.toml, requirements.txt, pom.xml, Gradle scripts, Cargo.toml, pubspec.yaml, go.mod, go.work or Java sources in scope.";
         Installed = inventory.Select(i =>
         {
             var evidence = i.Evidence.Select(e => i.Id.TechnologyId is MavenVersion.TechnologyId or GradleVersion.Id
                 ? $"Observed {(i.Id.TechnologyId == GradleVersion.Id ? "Gradle" : "Maven")} {e.Version} · {e.Source}\n{e.ObservedLocation}"
                 : $"{e.Version} · {e.Architecture ?? "Unknown architecture"} · {e.Source}\n{e.ObservedLocation}");
+            if (i.Evidence[0].Flutter is { } flutter)
+                evidence = evidence.Prepend($"Channel · {flutter.Channel ?? "unknown"} · revision {flutter.Revision ?? "unknown"}" +
+                    $"\nBundled Dart {flutter.DartVersion} · {flutter.Bundle?.CanonicalLocation ?? "unverified"}" +
+                    (flutter.Stable ? "" : " · uncertain cache or channel"));
+            if (i.Evidence[0].Dart is { } dart)
+                evidence = evidence.Prepend(dart.FlutterHome == null ? "Standalone Dart" :
+                    $"Bundled with Flutter{(dart.Fvm ? " (FVM)" : "")} · {dart.FlutterHome}");
+            if (i.Evidence[0].Rust is { } rust)
+                evidence = evidence.Prepend($"Channel · {rust.Channel ?? "unknown"} · commit {rust.Commit ?? "unknown"} · Cargo {(rust.Cargo ? "observed" : "unverified")} · compiler {i.Evidence[0].Version ?? "unknown"}");
             if (i.Evidence[0].Java is { } java)
                 evidence = evidence.Prepend($"Vendor · {java.Vendor ?? "Unknown"}\nJVM · {java.Jvm ?? "Unknown"}");
             var linked = links[i.Id].Select(l => l.Confidence == "Unresolved"
@@ -95,6 +115,54 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
             var candidates = r.Match.Candidates.Select(c => $"\n{(r.Match.Link == null ? "Candidate" : confidence + " SDK")} · {c.CanonicalLocation}");
             var pinned = p.Gradle?.Files.Any(f => pins?.Contains(f) == true) == true || pins?.Contains(p.ProjectPath) == true || p.Java?.Sources.Any(s => pins?.Contains(s) == true) == true;
             var prefix = (r.Stale ? "Stale · " : "") + (pinned ? "Pinned · " : "");
+            if (p.Dart is { } dart)
+            {
+                var lines = new List<string> { $"Declared · {dart.Name} {dart.Version} · {r.Match.Evidence}" };
+                if (dart.Workspace != null) lines.Add($"Workspace · shared lock and mappings · {dart.Workspace}");
+                lines.AddRange(r.Match.Candidates.Select(c =>
+                    $"{(r.Match.Link == null ? "Candidate" : dart.Flutter == null ? "Inferred Dart" : "Inferred Flutter")} · {(r.Stale ? null : versions.GetValueOrDefault(c))} · {c.CanonicalLocation}"));
+                if (r.BundledDart is { } bundle)
+                    lines.AddRange(bundle.Candidates.Select(c =>
+                        $"{(bundle.Link == null ? "Candidate" : "Observed")} bundled Dart · {(r.Stale ? null : versions.GetValueOrDefault(c))} · {c.CanonicalLocation}"));
+                if (dart.Flutter != null && !r.Stale)
+                    foreach (var candidate in r.Match.Candidates)
+                        if (inventory.FirstOrDefault(i => i.Id == candidate)?.Evidence[0].Flutter is { } metadata)
+                            lines.Add($"Observed Flutter · {metadata.Framework} · {metadata.Channel} · {metadata.Revision}" +
+                                (metadata.Stable ? "" : " · unverified"));
+                lines.AddRange(dart.Packages.Select(x => $"{x.Evidence} · {x.Name} · {x.Source} {x.Value} {x.LocalManifest}".TrimEnd()));
+                lines.AddRange(dart.Issues);
+                return new($"{prefix}{confidence} · {(dart.Flutter == null ? "Dart" : "Flutter")} · {p.ProjectPath}", string.Join("\n", lines));
+            }
+            if (p.Rust is { } rust)
+            {
+                var lines = new List<string>
+                {
+                    $"Declared · {rust.Package ?? "workspace or incomplete package"} · rust-version {rust.Minimum ?? "unspecified"}",
+                    $"Workspace · {rust.Workspace ?? "none observed"} · lock · {rust.LockFile ?? "none observed"}",
+                    $"Toolchain file · {rust.File ?? "none"} · {rust.Declared ?? "unspecified"}",
+                    $"Selected · {r.Match.Evidence}",
+                    "CLI +toolchain can override selection · components unverified"
+                };
+                lines.AddRange(candidates);
+                lines.AddRange(rust.Members.Select(m => $"Workspace member · {m}"));
+                lines.AddRange(rust.Issues);
+                lines.AddRange(rust.Dependencies.Select(CargoEvidence));
+                return new($"{prefix}{confidence} · Rust · {p.ProjectPath}", string.Join("\n", lines));
+            }
+            if (p.Go is { } go)
+            {
+                var lines = new List<string> { $"Declared · {go.Module ?? "Go workspace or incomplete module"} · {go.Declared.Description}" };
+                lines.AddRange(go.Members.Select(m => $"Workspace use · {m}"));
+                if (go.Workspace != null) lines.Add($"Workspace · {go.Workspace} · {go.WorkspaceRules?.Description}");
+                lines.Add(r.Match.Evidence);
+                lines.AddRange(r.Match.Candidates.Select(c =>
+                    $"{(r.Match.Link == null ? "Candidate" : "Inferred Go")} {(!r.Stale ? versions.GetValueOrDefault(c) : null)} · {c.CanonicalLocation}"));
+                lines.AddRange(go.Issues);
+                if (go.Dependencies.Count > 0) lines.Add("Module selection and installation unverified");
+                lines.AddRange(go.Dependencies.Select(d => $"{d.Kind} · {d.Module} {d.Version}" +
+                    (d.Replacement == null ? "" : $" => {d.Replacement}")));
+                return new($"{prefix}{confidence} · Go · {p.ProjectPath}", string.Join("\n", lines));
+            }
             if (p.Gradle is { } gradle) return GradleCard(r, gradle, prefix, versions);
             if (p.Maven is { } maven) return MavenCard(r, maven, prefix, versions);
             if (p.Java is { } java)
@@ -142,6 +210,9 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
         FilteredDependencies = Dependencies;
         Warnings = Projects.Where((_, index) => results[index].Stale || results[index].Project.Node?.Warning != null ||
                 results[index].Project.Python?.Issues.Count > 0 || results[index].Project.Java?.Issues.Count > 0 ||
+                results[index].Project.Dart?.Issues.Length > 0 ||
+                results[index].Project.Rust?.Issues.Count > 0 ||
+                results[index].Project.Go?.Issues.Count > 0 ||
                 results[index].Project.Gradle?.Issues.Count > 0 || results[index].GradleCompiler is { Link: null } ||
                 results[index].GradleRuntime is { Link: null } ||
                 results[index].Project.Maven?.Issues.Count > 0 ||
@@ -227,7 +298,7 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
     {
         // Separate private/unchecked rows from public proposals and preserve legacy comparisons.
         foreach (var group in rows.GroupBy(r => (r.Key, r.Target, r.Verdict.LatestStable, r.Origin,
-                     Location: r.Impact == null || r.Key.Source is MavenVersion.ReleaseSource or GradleVersion.Id && r.Target == null ? r.Location : null)))
+                     Location: r.Impact == null || r.Key.Source is MavenVersion.ReleaseSource or FlutterProject.Id or DartProject.Id or RustVersion.Id or GoVersion.Id or GradleVersion.Id && r.Target == null ? r.Location : null)))
         {
             var first = group.First();
             var key = first.Key;
@@ -249,7 +320,7 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
                 var v = row.Verdict;
                 if (row.ProjectPath is { } path)
                 {
-                    var label = row.Target == null && key.Source is not (MavenVersion.ReleaseSource or GradleVersion.Id) ? "Package" : confidence.GetValueOrDefault(path, "Unresolved");
+                    var label = row.Target == null && key.Source is not (MavenVersion.ReleaseSource or FlutterProject.Id or DartProject.Id or RustVersion.Id or GoVersion.Id or GradleVersion.Id) ? "Package" : confidence.GetValueOrDefault(path, "Unresolved");
                     lines.Add($"{label} · {path}");
                 }
                 if (row.Impact == null) lines.Add($"{row.Location}\nRefresh for project impact.");
@@ -272,9 +343,39 @@ public sealed class ScanView : System.ComponentModel.INotifyPropertyChanged
         }
     }
 
+    private static string CargoEvidence(CargoDependency d) =>
+        $"{d.Kind} · {d.Name} · {d.Source} · declared {d.Requirement ?? "unresolved"}" +
+        (d.Locked == null ? " · resolution unknown" : $" · locked {d.Locked} · " +
+            (d.Satisfies == true ? "matches rule" : d.Satisfies == false ? "outside rule" : "unresolved")) +
+        " · installation unverified";
+
     private static IEnumerable<ResultCard> DependencyCards(ProjectResult result)
     {
         var p = result.Project;
+        if (p.Dart is { } dart)
+        {
+            foreach (var x in dart.Packages)
+                yield return new($"{(result.Stale ? "Stale · " : "")}{x.Name} · {x.Source}", $"Dart · {p.ProjectPath}\n{x.Evidence} · {x.Value} {x.LocalManifest}".TrimEnd());
+            yield break;
+        }
+        if (p.Rust is { } rust)
+        {
+            foreach (var d in rust.Dependencies)
+                yield return new($"{(result.Stale ? "Stale · " : "")}Unverified · {d.Name}",
+                    $"Rust · {p.ProjectPath}\n{CargoEvidence(d)}");
+            yield break;
+        }
+        if (p.Go is { } go)
+        {
+            var stale = result.Stale ? "Stale · " : "";
+            foreach (var dependency in go.Dependencies)
+                yield return new($"{stale}Unverified · {dependency.Module}",
+                    $"Go · {p.ProjectPath}\n{dependency.Kind} · {dependency.Version ?? "all versions"}" +
+                    (dependency.Replacement == null ? "" : $" => {dependency.Replacement}") +
+                    "\nSelected and installed versions unknown");
+            if (go.Dependencies.Count == 0) yield return new($"{stale}Go · {p.ProjectPath}", "No supported dependency evidence read.");
+            yield break;
+        }
         if (p.Gradle is { } gradle)
         {
             var stale = result.Stale ? "Stale · " : "";

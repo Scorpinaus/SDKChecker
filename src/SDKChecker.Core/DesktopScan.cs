@@ -73,14 +73,35 @@ public sealed class DesktopScan(TechnologyRegistry registry, IProjectDiscovery p
             observations.AddRange(await detector.DetectAsync(EnvironmentId, token, warnings.Add));
         }
 
+        FlutterProject.MergeBundles(observations);
         var previous = await RestoreAsync(token);
         var found = await projects.DiscoverAsync(settings, previous?.Desktop?.Projects ?? [], progress, token);
         observations.AddRange(found.LocalInstallations);
         progress.Report($"Matching {found.Projects.Count} projects…");
         var results = new List<ProjectResult>();
+        RustSettings? rust = null;
+        GoMatcher? go = null;
         foreach (var project in found.Projects)
         {
             token.ThrowIfCancellationRequested();
+            if (project.Dart is { } dart)
+            {
+                results.Add(dart.Resolve(project, observations, EnvironmentId));
+                continue;
+            }
+            if (project.Rust != null)
+            {
+                rust ??= (registry.Find(RustVersion.Id)?.Detector as IRustSettings)?.ReadSettings(token)
+                    ?? new(null, null, null, new Dictionary<string, string>());
+                results.Add(RustVersion.Resolve(project, rust, observations, EnvironmentId, token));
+                continue;
+            }
+            if (project.Go != null)
+            {
+                go ??= new(found.Projects, observations, EnvironmentId, registry.Find(GoVersion.Id)?.Detector as IGoSettings, token);
+                results.Add(go.Resolve(project, token));
+                continue;
+            }
             if (project.Gradle != null)
             {
                 results.Add(GradleMatcher.Resolve(project, EnvironmentId, observations, token));

@@ -11,12 +11,12 @@ public static class DotNetDiscovery
     [SupportedOSPlatform("windows")]
     public static TechnologyRegistry CreateRegistry() =>
         CreateRegistry(WindowsHosts.Find, new DotNetProcess(), WindowsHosts.CanonicalPath, Node.NodeDetector.Windows(),
-            Python.PythonDetector.Windows(), Java.JavaDetector.Windows(), Maven.MavenDetector.Windows(), Gradle.GradleDetector.Windows());
+            Python.PythonDetector.Windows(), Java.JavaDetector.Windows(), Maven.MavenDetector.Windows(), Gradle.GradleDetector.Windows(), Go.GoDetector.Windows(), Rust.RustDetector.Windows(), Dart.DartDetector.Windows(), new Dart.FlutterDetector(Environment.GetEnvironmentVariable, Dart.DartDetector.Inspect));
 
     internal static TechnologyRegistry CreateRegistry(
         Func<IEnumerable<DotNetHost>> findHosts, IDotNetProcess process, Func<string, string> canonicalize, IInstallationDetector? node = null,
         IInstallationDetector? python = null, IInstallationDetector? java = null, IInstallationDetector? maven = null,
-        IInstallationDetector? gradle = null)
+        IInstallationDetector? gradle = null, IInstallationDetector? go = null, IInstallationDetector? rust = null, IInstallationDetector? dart = null, IInstallationDetector? flutter = null)
     {
         return new TechnologyRegistry(TechnologyRegistry.BuiltIn.Entries.Select(entry => entry.Id switch
         {
@@ -27,6 +27,10 @@ public static class DotNetDiscovery
             "python" => entry with { Detector = python },
             "nodejs" => entry with { Detector = node },
             "java" => entry with { Detector = java },
+            FlutterProject.Id => entry with { Detector = flutter },
+            DartProject.Id => entry with { Detector = dart },
+            RustVersion.Id => entry with { Detector = rust },
+            GoVersion.Id => entry with { Detector = go },
             GradleVersion.Id => entry with { Detector = gradle },
             MavenVersion.TechnologyId => entry with { Detector = maven },
             _ => entry

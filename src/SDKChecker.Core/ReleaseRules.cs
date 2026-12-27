@@ -34,7 +34,18 @@ public static class ReleaseRules
     public static VersionVerdict Compare(string source, string? installed, string? declaration,
         IEnumerable<string> releases, Func<string, bool?>? constraint = null)
     {
+        if (source == DartProject.Id)
+        {
+            releases = releases.Where(v => DartProject.Stable(v) != null);
+            if (declaration != null) constraint ??= v => DartProject.Accepts(declaration, v);
+        }
+        if (source == RustVersion.Id)
+        {
+            releases = releases.Where(v => RustVersion.Parse(v) != null);
+            if (RustVersion.Parse(installed) == null) installed = null;
+        }
         if (source == JavaReleaseChannel.Source) return JavaReleaseChannel.Compare(installed, releases, constraint);
+        if (source == GoVersion.Id) return GoVersion.Compare(installed, releases, constraint);
         if (source == GradleVersion.Id) return GradleVersion.Compare(installed, releases, constraint);
         if (source == MavenVersion.ReleaseSource) return MavenVersion.Compare(installed, releases, constraint);
         var stable = releases.Select(v => (Text: v, Number: Stable(source, v)))

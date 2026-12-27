@@ -27,6 +27,9 @@ public sealed record InstallationObservation(
 {
     public string? Architecture { get; init; }
     public string? ComponentName { get; init; }
+    public FlutterInstallation? Flutter { get; init; }
+    public DartInstallation? Dart { get; init; }
+    public RustInstallation? Rust { get; init; }
     public JavaInstallation? Java { get; init; }
 }
 

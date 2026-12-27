@@ -31,6 +31,63 @@ public sealed class ReleaseSource : IReleaseSource
 
         try
         {
+            if (key.Source == FlutterProject.Id)
+            {
+                if (name != "windows-x64") return [];
+                using var archive = JsonDocument.Parse(await Get("https://storage.googleapis.com/flutter_infra_release/releases/releases_windows.json"));
+                var pairs = new List<string>();
+                foreach (var row in archive.RootElement.GetProperty("releases").EnumerateArray())
+                {
+                    timeout.Token.ThrowIfCancellationRequested();
+                    string? Field(string key) => row.TryGetProperty(key, out var value) ? value.GetString() : null;
+                    var version = Field("version");
+                    var dart = Field("dart_sdk_version");
+                    var hash = Field("hash");
+                    if (Field("channel") == "stable" && Field("dart_sdk_arch") is null or "x64" &&
+                        DartProject.Stable(version) != null && DartProject.Stable(dart) != null && FlutterProject.Revision(hash) &&
+                        Field("archive") == $"stable/windows/flutter_windows_{version}-stable.zip")
+                        pairs.Add($"{version}|{dart}|{hash}");
+                }
+                return pairs;
+            }
+            if (key.Source == DartProject.Id)
+            {
+                if (!DartProject.Architecture(name)) return [];
+                const string prefix = "channels/stable/release/";
+                using var latest = JsonDocument.Parse(await Get("https://storage.googleapis.com/dart-archive/" + prefix + "latest/VERSION"));
+                var version = latest.RootElement.GetProperty("version").GetString();
+                if (DartProject.Stable(version) == null) return [];
+                var artifact = $"{prefix}{version}/sdk/dartsdk-windows-{name}-release.zip";
+                using var metadata = JsonDocument.Parse(await Get("https://storage.googleapis.com/storage/v1/b/dart-archive/o/" +
+                    Uri.EscapeDataString(artifact) + "?fields=name"));
+                return metadata.RootElement.GetProperty("name").GetString() == artifact ? [version!] : [];
+            }
+            if (key.Source == RustVersion.Id)
+            {
+                if (!RustVersion.Hosts.Contains(name)) return [];
+                var text = await Get("https://static.rust-lang.org/dist/channel-rust-stable.toml");
+                if (text.Length > 4 * 1024 * 1024) return [];
+                var version = Rust.RustMetadata.Compiler(text, name, token, feed: true).Version;
+                return RustVersion.Parse(version) != null ? [version!] : [];
+            }
+            if (key.Source == GoVersion.Id)
+            {
+                if (!GoVersion.Supported(name)) return [];
+                var json = await Get("https://go.dev/dl/?mode=json");
+                if (json.Length > 1024 * 1024) return [];
+                using var document = JsonDocument.Parse(json);
+                var stable = new HashSet<string>();
+                foreach (var release in document.RootElement.EnumerateArray())
+                {
+                    timeout.Token.ThrowIfCancellationRequested();
+                    var version = GoVersion.Named(release.GetProperty("version").GetString());
+                    if (!release.GetProperty("stable").GetBoolean() || !GoVersion.Stable(version)) continue;
+                    if (release.GetProperty("files").EnumerateArray().Any(f =>
+                        f.GetProperty("os").GetString() == "windows" && f.GetProperty("arch").GetString() == name &&
+                        f.GetProperty("kind").GetString() is "archive" or "installer")) stable.Add(version!);
+                }
+                return stable.ToArray();
+            }
             if (key.Source == GradleVersion.Id)
             {
                 if (key != GradleVersion.Current) return [];

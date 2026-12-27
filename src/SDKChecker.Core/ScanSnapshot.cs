@@ -23,13 +23,14 @@ public sealed record DesktopResults(string? Folder, IReadOnlyList<ProjectResult>
 public sealed record ProjectResult(ProjectManifest Project, SdkMatch Match)
 {
     public bool Stale { get; init; }
+    public SdkMatch? BundledDart { get; init; }
     public SdkMatch? MavenJdkMatch { get; init; }
 
     public SdkMatch? GradleRuntime { get; init; }
     public SdkMatch? GradleCompiler { get; init; }
 
     internal IEnumerable<SdkMatch> Matches() =>
-        new[] { Match, MavenJdkMatch, GradleRuntime, GradleCompiler }.OfType<SdkMatch>();
+        new[] { Match, BundledDart, MavenJdkMatch, GradleRuntime, GradleCompiler }.OfType<SdkMatch>();
 }
 
 public interface IDesktopScanStore : IScanStore

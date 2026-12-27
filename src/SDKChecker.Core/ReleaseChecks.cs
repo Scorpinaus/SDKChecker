@@ -30,7 +30,8 @@ public sealed class ReleaseChecks(IReleaseSource source)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         async Task Add(ReleaseKey key, string location, string? installed, string? rule, bool permitted,
-            InstallationId? target, string? projectPath, Func<string, bool?>? constraint = null, string? unsupported = null)
+            InstallationId? target, string? projectPath, Func<string, bool?>? constraint = null, string? unsupported = null,
+            FlutterInstallation? flutter = null, DartProject? owner = null)
         {
             token.ThrowIfCancellationRequested();
             cache.TryGetValue(key, out var entry);
@@ -43,7 +44,8 @@ public sealed class ReleaseChecks(IReleaseSource source)
                 {
                     var versions = await source.FetchAsync(key, token);
                     token.ThrowIfCancellationRequested();
-                    if (ReleaseRules.Compare(key.Source, null, null, versions).LatestStable != null)
+                    if (key.Source == FlutterProject.Id ? FlutterPairs(versions).Count > 0 :
+                        ReleaseRules.Compare(key.Source, null, null, versions).LatestStable != null)
                     {
                         cache[key] = entry = new(key, versions, DateTimeOffset.UtcNow);
                         origin = "Online";
@@ -57,7 +59,25 @@ public sealed class ReleaseChecks(IReleaseSource source)
                 origins.Add(key, origin);
             }
             if (entry != null && origin != "Online") origin += " · cached";
-            var verdict = ReleaseRules.Compare(key.Source, installed, rule, entry?.Versions ?? [], constraint);
+            IReadOnlyList<string> available = entry?.Versions ?? [];
+            if (key.Source == FlutterProject.Id)
+            {
+                var pairs = FlutterPairs(available);
+                available = pairs.Keys.ToArray();
+                var known = installed != null && pairs.TryGetValue(installed, out var currentPair) &&
+                    currentPair.Hash == flutter?.Revision && currentPair.Dart == flutter.DartVersion;
+                constraint = v =>
+                {
+                    if (!pairs.TryGetValue(v, out var pair) || installed != null && !known) return null;
+                    if (owner?.Flutter is not { } project) return true;
+                    var allows = project.Allows(owner, v, pair.Dart);
+                    return known || allows == false ? allows : null;
+                };
+                if (!known && installed != null) origin += " · unverified revision or Dart pair";
+                if (available.OrderByDescending(DartProject.Stable).FirstOrDefault() is { } latest)
+                    origin += $" · proposed Dart {pairs[latest].Dart}";
+            }
+            var verdict = ReleaseRules.Compare(key.Source, installed, rule, available, constraint);
             rows.Add(new(key, location, installed, rule, verdict, origin, entry?.CheckedAt)
             {
                 Target = target, ProjectPath = projectPath,
@@ -71,13 +91,64 @@ public sealed class ReleaseChecks(IReleaseSource source)
         foreach (var item in Inventory.FromObservations(observations))
         {
             var id = item.Id.TechnologyId;
-            if (id is not ("dotnet-sdk" or "dotnet-runtime" or "nodejs" or "python" or "java" or GradleVersion.Id or MavenVersion.TechnologyId)) continue;
+            if (id is not ("dotnet-sdk" or "dotnet-runtime" or "nodejs" or "python" or "java" or FlutterProject.Id or DartProject.Id or RustVersion.Id or GoVersion.Id or GradleVersion.Id or MavenVersion.TechnologyId)) continue;
             var versions = item.Evidence.Select(e => e.Version).Distinct().ToArray();
             var location = item.Id.CanonicalLocation;
             var name = id == "dotnet-runtime" ? item.Evidence[0].ComponentName ?? id : id;
             var current = versions.Length == 1 ? versions[0] : null;
             var linked = links[item.Id].DistinctBy(p => p.ProjectPath).ToArray();
-            if (id == GradleVersion.Id)
+            if (id == FlutterProject.Id)
+            {
+                var flutter = item.Evidence[0].Flutter;
+                var supported = item.Id.EnvironmentId == "windows" && current != null && flutter is { Stable: true } &&
+                    item.Evidence.All(e => e.Architecture == "x64" && e.Flutter is { Stable: true } f &&
+                        f.Revision == flutter.Revision && f.DartVersion == flutter.DartVersion);
+                foreach (var project in linked.Cast<ProjectManifest?>().DefaultIfEmpty())
+                {
+                    var owner = project?.Dart;
+                    await Add(new(id, "windows-x64"), location, current, owner == null ? null : $"{owner.Flutter?.Rule} · {owner.Rule}",
+                        supported, item.Id, project?.ProjectPath, unsupported: "Unsupported Flutter channel, cache or platform",
+                        flutter: flutter, owner: owner);
+                }
+            }
+            else if (id == DartProject.Id)
+            {
+                linked = linked.Where(p => p.Dart?.Flutter == null).ToArray();
+                var standalone = item.Evidence.All(e => e.Dart is { FlutterHome: null });
+                var arch = item.Evidence.Select(e => e.Architecture).Distinct().ToArray() is [var platform] ? platform : null;
+                var supported = item.Id.EnvironmentId == "windows" && standalone && DartProject.Architecture(arch) && DartProject.Stable(current) != null;
+                foreach (var project in linked.Cast<ProjectManifest?>().DefaultIfEmpty())
+                {
+                    var dart = project?.Dart;
+                    await Add(new(id, supported ? arch! : "unsupported"), location, current, dart?.Rule, supported,
+                        item.Id, project?.ProjectPath, dart == null ? null : dart.Allows,
+                        standalone ? "Unsupported Dart channel or architecture" : "Bundled Dart · review through Flutter only");
+                }
+            }
+            else if (id == RustVersion.Id)
+            {
+                var host = item.Evidence.Select(e => e.Architecture).Distinct().ToArray() is [var triple] ? triple : null;
+                var supported = RustVersion.Hosts.Contains(host) && item.Evidence.All(e =>
+                    e.Rust?.Channel == "stable" || RustVersion.Parse(e.Rust?.Channel) != null);
+                foreach (var project in linked.Cast<ProjectManifest?>().DefaultIfEmpty())
+                {
+                    var rust = project?.Rust;
+                    await Add(new(id, supported ? host! : "unsupported"), location, current, rust?.Rule, supported,
+                        item.Id, project?.ProjectPath, rust == null ? null : rust.Allows, "Unsupported Rust channel or host");
+                }
+            }
+            else if (id == GoVersion.Id)
+            {
+                var arch = item.Evidence.Select(e => e.Architecture).Distinct().ToArray() is [var single] ? single : null;
+                var supported = GoVersion.Stable(current) && arch != null && GoVersion.Supported(arch);
+                foreach (var project in linked.Cast<ProjectManifest?>().DefaultIfEmpty())
+                {
+                    var go = project?.Go;
+                    await Add(new(id, supported ? arch! : "unsupported"), location, current, go?.Rule, supported,
+                        item.Id, project?.ProjectPath, go == null ? null : go.Allows, "Unsupported Go architecture or channel");
+                }
+            }
+            else if (id == GradleVersion.Id)
             {
                 var supported = GradleVersion.Stable(current) != null;
                 foreach (var project in linked.Cast<ProjectManifest?>().DefaultIfEmpty())
@@ -167,6 +238,52 @@ public sealed class ReleaseChecks(IReleaseSource source)
         foreach (var result in projects.Where(p => !p.Stale))
         {
             var project = result.Project;
+            if (project.Dart is { } dart)
+            {
+                if (result.Match.Link == null)
+                {
+                    if (dart.Flutter is { } flutter)
+                    {
+                        await Add(new(FlutterProject.Id, "windows-x64"), project.ProjectPath, null, $"{flutter.Rule} · {dart.Rule}",
+                            result.Match.Candidates.Count == 0 && !flutter.Uncertain && observations.Any(o =>
+                                o.Id.EnvironmentId == "windows" && o.Flutter is { Stable: true } && o.Architecture == "x64"),
+                            null, project.ProjectPath,
+                            unsupported: "Unresolved Flutter selection", owner: dart);
+                        continue;
+                    }
+                    var platforms = observations.Where(o => o.Id.EnvironmentId == "windows" && o.Id.TechnologyId == DartProject.Id &&
+                        o.Dart is { FlutterHome: null } && DartProject.Stable(o.Version) != null)
+                        .Select(o => o.Architecture).Distinct().ToArray();
+                    var arch = !dart.BundleOnly && platforms is [var only] && DartProject.Architecture(only) ? only : null;
+                    // A rejected rule is meaningful even without an installed match. Acceptance alone cannot establish a link.
+                    await Add(new(DartProject.Id, arch ?? "unresolved"), project.ProjectPath, null, dart.Rule, arch != null,
+                        null, project.ProjectPath, v => dart.Allows(v) == false ? false : null,
+                        dart.BundleOnly ? "Flutter bundle required" : "Unresolved Dart SDK");
+                }
+                continue;
+            }
+            if (project.Rust is { } rust)
+            {
+                if (result.Match.Link == null)
+                {
+                    var supported = RustVersion.Hosts.Contains(rust.Host) &&
+                        (rust.Choice == "stable" || RustVersion.Parse(rust.Choice) != null) &&
+                        observations.Any(o => o.Rust != null && o.Architecture == rust.Host);
+                    await Add(new(RustVersion.Id, supported ? rust.Host! : "unsupported"), project.ProjectPath,
+                        null, rust.Rule, supported, null, project.ProjectPath, rust.Allows, "Unobserved Rust host or unsupported channel");
+                }
+                continue;
+            }
+            if (project.Go is { } go)
+            {
+                if (result.Match.Link == null)
+                {
+                    var supported = go.Architecture != null && GoVersion.Supported(go.Architecture);
+                    await Add(new(GoVersion.Id, supported ? go.Architecture! : "unsupported"), project.ProjectPath,
+                        null, go.Rule, supported, null, project.ProjectPath, go.Allows, "Unknown Go architecture");
+                }
+                continue;
+            }
             if (project.Gradle is { } gradle)
             {
                 if (result.Match.Link == null)
@@ -199,6 +316,12 @@ public sealed class ReleaseChecks(IReleaseSource source)
         }
         return new(cache.Values.ToArray(), rows);
     }
+
+    // Keep archive triples in the existing string-based release cache. Reject conflicting pairs.
+    private static Dictionary<string, (string Dart, string Hash)> FlutterPairs(IEnumerable<string> versions) =>
+        versions.Distinct().Select(s => s.Split('|')).Where(p => p.Length == 3 &&
+            DartProject.Stable(p[0]) != null && DartProject.Stable(p[1]) != null && FlutterProject.Revision(p[2]))
+            .GroupBy(p => p[0]).Where(g => g.Count() == 1).ToDictionary(g => g.Key, g => (g.First()[1], g.First()[2]));
 
     private static bool? AllRules(IEnumerable<bool?> rules)
     {

@@ -17,6 +17,14 @@ public sealed record UpdatePreview(WinGetTarget? Target, string Guidance)
             return new(null, "Advisory only · Review the manifest and lockfile with the project's package manager.");
         if (row.Target?.TechnologyId == "java" || row.Key.Source == JavaReleaseChannel.Source)
             return new(null, "Advisory only · An MSI can replace an existing patch and change aliases. Review vendor, license and installer choice manually.");
+        if (row.Target?.TechnologyId == FlutterProject.Id || row.Key.Source == FlutterProject.Id)
+            return new(null, "Advisory only · review Flutter and bundled Dart together.");
+        if (row.Target?.TechnologyId == DartProject.Id || row.Key.Source == DartProject.Id)
+            return new(null, "Advisory only · review standalone Dart manually. Bundled SDKs change through Flutter only.");
+        if (row.Target?.TechnologyId == RustVersion.Id || row.Key.Source == RustVersion.Id)
+            return new(null, "Advisory only · rustup can change multiple tools. Verify components and overrides manually.");
+        if (row.Target?.TechnologyId == GoVersion.Id || row.Key.Source == GoVersion.Id)
+            return new(null, "Advisory only · Review Go minimums, PATH and toolchain switching before changing installations.");
         if (row.Target?.TechnologyId == GradleVersion.Id || row.Key.Source == GradleVersion.Id)
             return new(null, "Advisory only · Changing a pinned distribution requires a wrapper change even when cached. Review both JVM roles.");
         if (row.Target?.TechnologyId == MavenVersion.TechnologyId || row.Key.Source == MavenVersion.ReleaseSource)

@@ -54,6 +54,34 @@ public sealed class TechnologyRegistry
 
     public static TechnologyRegistry BuiltIn { get; } = new([
         new Technology(
+            Id: FlutterProject.Id,
+            DisplayName: "Flutter",
+            Aliases: ["flutter.bat", "fvm"],
+            DiscoveryHints: ["PATH", "FLUTTER_ROOT", "FLUTTER_HOME", "FVM_CACHE_PATH"],
+            ProjectMarkers: ["pubspec.yaml", ".fvmrc", ".metadata"],
+            Capabilities: TechnologyCapabilities.InstallationDiscovery | TechnologyCapabilities.ProjectRecognition),
+        new Technology(
+            Id: DartProject.Id,
+            DisplayName: "Dart",
+            Aliases: ["dart.exe", "dart.bat"],
+            DiscoveryHints: ["PATH", "DART_SDK", "DART_HOME", "ChocolateyInstall", "FLUTTER_ROOT", "FVM_CACHE_PATH"],
+            ProjectMarkers: ["pubspec.yaml"],
+            Capabilities: TechnologyCapabilities.InstallationDiscovery | TechnologyCapabilities.ProjectRecognition),
+        new Technology(
+            Id: RustVersion.Id,
+            DisplayName: "Rust",
+            Aliases: ["rustc", "rustc.exe", "cargo", "cargo.exe", "rustup"],
+            DiscoveryHints: ["PATH", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"],
+            ProjectMarkers: ["Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"],
+            Capabilities: TechnologyCapabilities.InstallationDiscovery | TechnologyCapabilities.ProjectRecognition),
+        new Technology(
+            Id: GoVersion.Id,
+            DisplayName: "Go",
+            Aliases: ["go.exe", "golang"],
+            DiscoveryHints: ["Program Files/Go", "GOROOT", "PATH", "sdk", "GOENV", "GOTOOLCHAIN", "GOWORK"],
+            ProjectMarkers: ["go.mod", "go.work", "go.sum", "vendor/modules.txt"],
+            Capabilities: TechnologyCapabilities.InstallationDiscovery | TechnologyCapabilities.ProjectRecognition),
+        new Technology(
             Id: GradleVersion.Id,
             DisplayName: "Gradle",
             Aliases: ["gradle.bat", "gradlew", "gradlew.bat"],

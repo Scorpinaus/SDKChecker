@@ -33,7 +33,7 @@ public sealed class UpdateExecution(ISimulatedWinGet provider, IUpdateHistory hi
 
     public async Task<UpdateResult?> ExecuteAsync(WinGetTarget target, bool confirmed, CancellationToken token)
     {
-        if (!confirmed || target.Installation.TechnologyId is "java" or GradleVersion.Id or MavenVersion.TechnologyId ||
+        if (!confirmed || target.Installation.TechnologyId is "java" or FlutterProject.Id or DartProject.Id or RustVersion.Id or GoVersion.Id or GradleVersion.Id or MavenVersion.TechnologyId ||
             Interlocked.CompareExchange(ref running, 1, 0) != 0) return null;
         try
         {

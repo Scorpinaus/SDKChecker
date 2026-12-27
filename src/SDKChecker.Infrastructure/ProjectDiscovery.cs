@@ -15,7 +15,7 @@ public sealed class ProjectDiscovery : IProjectDiscovery
     private static readonly HashSet<string> Ignored = new(Paths)
     {
         ".git", ".svn", ".hg", ".vs", ".venv", "venv", "bin", "obj", "node_modules",
-        ".nuget", "vendor", "dist", "target", ".m2", ".mvn", ".gradle", "$Recycle.Bin", "System Volume Information"
+        ".dart_tool", ".pub-cache", ".fvm", ".nuget", "vendor", "dist", "target", ".m2", ".mvn", ".gradle", "$Recycle.Bin", "System Volume Information"
     };
     private readonly Func<IEnumerable<string>> fixedDrives;
     private readonly Func<DirectoryInfo, IEnumerable<FileSystemInfo>> enumerate;
@@ -43,6 +43,8 @@ public sealed class ProjectDiscovery : IProjectDiscovery
 
     private static void CheckDirectory(string path)
     {
+        if (path.Split(Path.DirectorySeparatorChar).Contains(".fvm", Paths))
+            throw new IOException("FVM directory excluded.");
         for (var directory = new DirectoryInfo(path); directory != null; directory = directory.Parent)
         {
             if ((Paths.Equals(directory.Name, ".venv") || Paths.Equals(directory.Name, "venv")) &&
@@ -75,6 +77,9 @@ public sealed class ProjectDiscovery : IProjectDiscovery
         var visited = new HashSet<string>(Paths);
         var timer = Stopwatch.StartNew();
         bool Excluded(string path) => excluded.Any(e => Within(path, e));
+        var dart = new Dart.DartProjects(Excluded, token);
+        var rust = new Rust.RustProjects(Excluded, token);
+        var go = new Go.GoProjects(Excluded, token);
         var gradle = new GradleProjects(Excluded, token);
         var maven = new MavenProjects(Excluded, token);
 
@@ -136,7 +141,9 @@ public sealed class ProjectDiscovery : IProjectDiscovery
                         if (entry is DirectoryInfo)
                         {
                             if (Excluded(entry.FullName)) continue;
-                            if (Ignored.Contains(entry.Name)) { unscanned.Add(entry.FullName); continue; }
+                            if (Ignored.Contains(entry.Name) ||
+                                Paths.Equals(Path.GetFileName(directory), "registry") &&
+                                entry.Name.ToLowerInvariant() is "src" or "cache" or "index") { unscanned.Add(entry.FullName); continue; }
                             if ((entry.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0)
                                 Skip(entry.FullName, "Linked or offline folder");
                             else pending.Push(entry.FullName);
@@ -150,6 +157,12 @@ public sealed class ProjectDiscovery : IProjectDiscovery
                                  && !Excluded(entry.FullName) &&
                                  (entry.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) == 0)
                             locks.Add(entry.FullName);
+                        else if (Dart.DartProjects.Marker(entry.Name) && !Excluded(entry.FullName))
+                            dart.Observe(entry.FullName, root);
+                        else if (Rust.RustProjects.Marker(entry.Name) && !Excluded(entry.FullName))
+                            rust.Observe(entry.FullName, root);
+                        else if (Go.GoProjects.Marker(entry.Name) && !Excluded(entry.FullName))
+                            go.Observe(entry.FullName, root);
                         else if (Manifest(entry.Name) && !Excluded(entry.FullName))
                         {
                             if ((entry.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0)
@@ -184,7 +197,10 @@ public sealed class ProjectDiscovery : IProjectDiscovery
             var directory = Path.GetDirectoryName(pin)!;
             try { CheckDirectory(directory); }
             catch (Exception error) when (Inaccessible(error)) { Skip(pin, error.Message); continue; }
-            if (GradleProjects.IsMarker(pin)) gradle.Observe(pin, directory);
+            if (Dart.DartProjects.Marker(pin)) dart.Observe(pin, directory);
+            else if (Rust.RustProjects.Marker(pin)) rust.Observe(pin, directory);
+            else if (Go.GoProjects.Marker(pin)) go.Observe(pin, directory);
+            else if (GradleProjects.IsMarker(pin)) gradle.Observe(pin, directory);
             else if (JavaProjects.IsDescriptor(pin))
             {
                 try { java.Pin(pin, Excluded); }
@@ -231,6 +247,9 @@ public sealed class ProjectDiscovery : IProjectDiscovery
             var shared = dotNetCounts.GetValueOrDefault(Path.GetDirectoryName(path)!) > 1;
             found[path] = project with { Dependencies = new DependencyReader(project, Excluded, token).Read(shared) };
         }
+        dart.Collect(found, Skip);
+        rust.Collect(found, Skip);
+        go.Collect(found, Skip);
         gradle.Collect(found, Skip);
         foreach (var project in java.Collect(pins))
         {
